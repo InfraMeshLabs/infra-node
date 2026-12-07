@@ -1,5 +1,11 @@
 package com.inframesh.node.autoconfigure;
 
+import com.inframesh.node.connection.ResponseFormatGuard;
+import com.inframesh.node.enums.NodeCapability;
+import com.inframesh.node.properties.NodeProperties;
+
+import java.util.Set;
+
 import com.inframesh.node.connection.NodeConnectionProperties;
 import com.inframesh.node.connection.NodeMessageHandler;
 import com.inframesh.node.connection.NodeRequestHandler;
@@ -49,10 +55,16 @@ public class OutboundNodeConnectionAutoConfiguration {
                                                          ObjectProvider<NodeStreamRequestHandler<?, ?>> streamRequestHandler,
                                                          ObjectProvider<NodeMessageHandler> messageHandlers,
                                                          ObjectProvider<NodeHealthService> healthService,
-                                                         ObjectProvider<ActiveRequestCounter> activeRequestCounter) {
+                                                         ObjectProvider<ActiveRequestCounter> activeRequestCounter,
+                                                         ObjectProvider<NodeProperties> nodeProperties) {
         NodeHealthService health = healthService.getIfAvailable();
+        // A Worker handler only sees a responseFormat it declares (infra.node.capabilities) - others fail with
+        // UNSUPPORTED_RESPONSE_FORMAT before the handler runs. Without NodeProperties nothing is declared.
+        NodeProperties node = nodeProperties.getIfAvailable();
+        Set<NodeCapability> capabilities = node != null ? node.capabilities() : Set.of();
         return new WebSocketOutboundNodeConnection(
-                properties, requestHandler.getIfAvailable(), streamRequestHandler.getIfAvailable(),
+                properties, ResponseFormatGuard.wrap(requestHandler.getIfAvailable(), capabilities),
+                ResponseFormatGuard.wrap(streamRequestHandler.getIfAvailable(), capabilities),
                 messageHandlers.orderedStream().toList(), health != null ? health::getHealth : null,
                 activeRequestCounter.getIfAvailable());
     }

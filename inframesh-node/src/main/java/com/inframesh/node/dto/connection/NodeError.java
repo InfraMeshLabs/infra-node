@@ -35,4 +35,10 @@ public record NodeError(
      * has actually returned - or never started -, never alongside a RESPONSE for the same request.
      */
     public static final String CANCELLED = "CANCELLED";
+
+    /**
+     * A Worker received a {@code WorkerRequest.responseFormat} it does not declare as supported
+     * ({@code infra.node.capabilities}), or one that breaks the format contract. Sent before the handler runs.
+     */
+    public static final String UNSUPPORTED_RESPONSE_FORMAT = "UNSUPPORTED_RESPONSE_FORMAT";
 }

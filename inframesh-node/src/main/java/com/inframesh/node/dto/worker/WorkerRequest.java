@@ -2,6 +2,7 @@ package com.inframesh.node.dto.worker;
 
 import com.inframesh.node.dto.ChatMessage;
 import com.inframesh.node.dto.ChatOptions;
+import com.inframesh.node.dto.ResponseFormat;
 import com.inframesh.node.dto.ToolChoice;
 import com.inframesh.node.dto.ToolDefinition;
 
@@ -36,11 +37,23 @@ public record WorkerRequest(
          * Null when unknown (an older Console, or a caller with no Team Member).
          */
         UUID teamUuid,
-        UUID memberUuid
+        UUID memberUuid,
+        /**
+         * Requested output format (structured output). Absent / null (an older Console, or no format
+         * requested) and {@code TEXT} mean ordinary text output. A Worker that serves a format must declare
+         * the matching {@link com.inframesh.node.enums.NodeCapability} ({@code infra.node.capabilities});
+         * an older SDK ignores this field, so Console must only send it to Workers reporting the capability.
+         */
+        ResponseFormat responseFormat
 ) {
 
     public WorkerRequest {
         tools = tools == null ? List.of() : List.copyOf(tools);
+    }
+
+    public WorkerRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, List<ToolDefinition> tools,
+                         ToolChoice toolChoice, Boolean privateData, UUID teamUuid, UUID memberUuid) {
+        this(sessionId, messages, options, tools, toolChoice, privateData, teamUuid, memberUuid, null);
     }
 
     public WorkerRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, List<ToolDefinition> tools,

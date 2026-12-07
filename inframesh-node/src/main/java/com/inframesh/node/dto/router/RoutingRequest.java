@@ -2,6 +2,7 @@ package com.inframesh.node.dto.router;
 
 import com.inframesh.node.dto.ChatMessage;
 import com.inframesh.node.dto.ChatOptions;
+import com.inframesh.node.dto.ResponseFormat;
 import com.inframesh.node.dto.ToolChoice;
 import com.inframesh.node.dto.ToolDefinition;
 import com.inframesh.node.enums.DataRoutingPolicy;
@@ -42,13 +43,27 @@ public record RoutingRequest(
          * {@link DataRoutingPolicy#AUTO}. {@code routing.privateData=true}
          * still restricts to LOCAL-only Workers under every policy.
          */
-        DataRoutingPolicy dataRoutingPolicy
+        DataRoutingPolicy dataRoutingPolicy,
+        /**
+         * The output format the client asked for - the same {@link ResponseFormat} the selected Worker receives.
+         * A {@code JSON_SCHEMA} carries the schema, which is request data too (property names, descriptions, enum
+         * values): a Router that judges sensitivity under {@code AUTO} must judge it as well, and declares that it
+         * does with {@link com.inframesh.node.enums.NodeCapability#ROUTING_RESPONSE_SCHEMA_SENSITIVITY}. Absent / null
+         * on requests without a format and from an older Console. A Router on an older SDK ignores this field.
+         */
+        ResponseFormat responseFormat
 ) {
 
     public RoutingRequest {
         tools = tools == null ? List.of() : List.copyOf(tools);
         workers = workers == null ? List.of() : List.copyOf(workers);
         dataRoutingPolicy = dataRoutingPolicy == null ? DataRoutingPolicy.AUTO : dataRoutingPolicy;
+    }
+
+    public RoutingRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, RoutingHints routing,
+                          List<ToolDefinition> tools, ToolChoice toolChoice, List<WorkerCandidate> workers,
+                          UUID teamUuid, UUID memberUuid, DataRoutingPolicy dataRoutingPolicy) {
+        this(sessionId, messages, options, routing, tools, toolChoice, workers, teamUuid, memberUuid, dataRoutingPolicy, null);
     }
 
     public RoutingRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, RoutingHints routing,
