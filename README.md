@@ -427,6 +427,48 @@ A `null` `nodeError()` or a blank code falls back to `REQUEST_FAILED`. The messa
 Console as is, so it must be short and client-safe - never a stack trace, credential, request
 content or other internal detail. Available since `0.1.5`.
 
+### Structured output and capabilities (unreleased, `0.1.8`)
+
+`WorkerRequest.responseFormat` asks for structured output: absent / `null` or `{"type": "TEXT"}` is ordinary
+text (unchanged), `{"type": "JSON_OBJECT"}` is JSON mode, and `{"type": "JSON_SCHEMA", "jsonSchema": {"name": ...,
+"description": ..., "schema": {...}, "strict": true}}` asks for output following the schema (`name` required,
+`[A-Za-z0-9_-]{1,64}`; `schema` required JSON object, passed on as-is and never resolved; `strict` defaults to false).
+`RoutingRequest.responseFormat` carries the same format to the Router, because the schema (property names,
+descriptions, enum values) is request data a Router may have to judge.
+
+`ResponseFormat.validate()` also refuses a schema that could reference anything outside itself: `$ref`,
+`$dynamicRef` and `$recursiveRef` must be same-document (`#...`), `$id` is not allowed (it changes the base URI), and
+`$schema` must be an official `json-schema.org` dialect URI. Property names and `enum` / `const` / `default` /
+`examples` values are data and are not inspected. Nothing is ever resolved or fetched; nesting is bounded by the
+JSON parser (Jackson's default maximum depth, 500).
+
+A Worker serves a format only if it declares that its own runtime adapter really implements it. Nothing is declared
+by default:
+
+```yaml
+infra:
+  node:
+    capabilities: STRUCTURED_OUTPUT_JSON_OBJECT, STRUCTURED_OUTPUT_JSON_SCHEMA   # or STRUCTURED_OUTPUT_JSON_SCHEMA_STRICT
+```
+
+A Router declares `ROUTING_RESPONSE_SCHEMA_SENSITIVITY` the same way when its `AUTO` sensitivity judgment really
+covers `RoutingRequest.responseFormat` as well as the messages. It is unrelated to executing structured output, and
+the SDK does not guard Router handlers: a `RoutingRequest` with a format always reaches the Router, and Console decides
+what a Router that does not declare it may do. A Router on `0.1.7` or older drops the field and never sees the schema.
+
+- The declared capabilities are reported in health as `capabilities` (DIRECT `GET /api/v1/health` and OUTBOUND
+  `HEALTH`), so Console can send a format only to Workers that declare it. A node on an older SDK reports nothing,
+  and anything missing or unknown means "not supported" (`NodeCapability.parse`).
+- `STRUCTURED_OUTPUT_JSON_SCHEMA_STRICT` is needed for `strict: true` and also covers non-strict schemas. Do not
+  declare it unless the runtime enforces the schema - never by dropping `strict` or by only asking for JSON in the prompt.
+- OUTBOUND: the auto-configuration checks every `WorkerRequest` before your handler runs and answers an undeclared or
+  malformed format with `ERROR` / `STREAM_ERROR` code `UNSUPPORTED_RESPONSE_FORMAT`. DIRECT: the SDK does not own your
+  `/api/v1/invoke` / `/api/v1/stream` endpoints - call `ResponseFormatGuard.check(request, capabilities)` there.
+- An unknown name in `infra.node.capabilities` fails startup. Declaring a capability is a promise about your adapter;
+  the SDK does not run or verify the runtime.
+- A Worker on `0.1.7` or older ignores `responseFormat` (the field is unknown to it) and would answer with plain text -
+  this cannot be fixed from the Worker side, which is why Console must route by the reported capabilities.
+
 ### Serving streams
 
 Register a `NodeStreamRequestHandler` bean to serve `STREAM_REQUEST`. It returns a

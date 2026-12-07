@@ -45,8 +45,11 @@ public class NodeAutoConfiguration {
     }
 
     @Bean
-    public NodeHealthService nodeHealthService(SystemHealthCollector systemHealthCollector, GpuHealthCollector gpuHealthCollector, ActiveRequestCounter activeRequestCounter) {
-        return new NodeHealthService(systemHealthCollector, gpuHealthCollector, activeRequestCounter);
+    public NodeHealthService nodeHealthService(SystemHealthCollector systemHealthCollector, GpuHealthCollector gpuHealthCollector, ActiveRequestCounter activeRequestCounter,
+                                               NodeProperties properties) {
+        // Declared capabilities (infra.node.capabilities) go out in every health payload - DIRECT GET /api/v1/health
+        // and OUTBOUND HEALTH alike.
+        return new NodeHealthService(systemHealthCollector, gpuHealthCollector, activeRequestCounter, properties.capabilities());
     }
 
     @Bean
