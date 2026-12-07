@@ -152,7 +152,7 @@ Session creation and Worker affinity are managed by Console.
 
 ## Data Routing Policy
 
-`RoutingRequest.dataRoutingPolicy` (`DataRoutingPolicy`, available since `0.1.7`) is the Team's rule
+`RoutingRequest.dataRoutingPolicy` (`DataRoutingPolicy`, available since `0.1.6`) is the Team's rule
 for which Workers an `AI_ROUTER` Router may pick. Console fills it from Team settings, never from
 client input.
 
@@ -283,7 +283,7 @@ STREAM_COMPLETE  messageId=M4  requestId=R1  payload={"chunkCount":2}
 - Exactly one of `STREAM_COMPLETE` / `STREAM_ERROR` ends a stream. After sending `CANCEL`,
   Console treats the request as finished and ignores any later message with its `requestId`; the
   Worker need not acknowledge. A `CANCEL` for an unknown or finished request is a no-op.
-- A `CANCEL` for a non-streaming `REQUEST` that has not started yet keeps its handler from running;
+- (since `0.1.7`) A `CANCEL` for a non-streaming `REQUEST` that has not started yet keeps its handler from running;
   for a running one it interrupts the handler's thread. The request ends - and sends its single
   `ERROR` with `NodeError.code = "CANCELLED"` (`NodeError.CANCELLED`) - only once the handler call has actually returned
   (or never started), never a `RESPONSE`, even if the handler returns a result. A handler that
