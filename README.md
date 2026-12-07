@@ -427,7 +427,7 @@ A `null` `nodeError()` or a blank code falls back to `REQUEST_FAILED`. The messa
 Console as is, so it must be short and client-safe - never a stack trace, credential, request
 content or other internal detail. Available since `0.1.5`.
 
-### Structured output and capabilities (unreleased, `0.1.8`)
+### Structured output and capabilities (since `0.1.8`)
 
 `WorkerRequest.responseFormat` asks for structured output: absent / `null` or `{"type": "TEXT"}` is ordinary
 text (unchanged), `{"type": "JSON_OBJECT"}` is JSON mode, and `{"type": "JSON_SCHEMA", "jsonSchema": {"name": ...,
@@ -649,7 +649,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.7'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.8'
 }
 ```
 
@@ -659,7 +659,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.7</version>
+    <version>0.1.8</version>
 </dependency>
 ```
 
@@ -686,7 +686,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.7'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.8'
 }
 ```
 
