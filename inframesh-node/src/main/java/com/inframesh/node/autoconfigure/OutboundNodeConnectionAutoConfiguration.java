@@ -58,8 +58,9 @@ public class OutboundNodeConnectionAutoConfiguration {
                                                          ObjectProvider<ActiveRequestCounter> activeRequestCounter,
                                                          ObjectProvider<NodeProperties> nodeProperties) {
         NodeHealthService health = healthService.getIfAvailable();
-        // A Worker handler only sees a responseFormat it declares (infra.node.capabilities) - others fail with
-        // UNSUPPORTED_RESPONSE_FORMAT before the handler runs. Without NodeProperties nothing is declared.
+        // A Worker handler only sees a responseFormat it declares (infra.node.capabilities, with tools only under
+        // STRUCTURED_OUTPUT_WITH_TOOLS) and a Router handler a response schema only under ROUTING_RESPONSE_SCHEMA_SENSITIVITY -
+        // others fail with UNSUPPORTED_RESPONSE_FORMAT before the handler runs. Without NodeProperties nothing is declared.
         NodeProperties node = nodeProperties.getIfAvailable();
         Set<NodeCapability> capabilities = node != null ? node.capabilities() : Set.of();
         return new WebSocketOutboundNodeConnection(

@@ -86,4 +86,81 @@ class ResponseFormatGuardTest {
                     assertThat(e.getMessage()).contains(reason);
                 });
     }
+
+    // ---------------------------------------------------------------- 0.1.9: tools combination, Router schema
+
+    private static final java.util.List<com.inframesh.node.dto.ToolDefinition> TOOLS =
+            java.util.List.of(new com.inframesh.node.dto.ToolDefinition("get_weather", "weather", JsonMapper.shared().readTree("{\"type\":\"object\"}")));
+
+    private static WorkerRequest withTools(ResponseFormat format, com.inframesh.node.dto.ToolChoice toolChoice) {
+        return new WorkerRequest(null, java.util.List.of(ChatMessage.user("hi")), null, TOOLS, toolChoice, null, null, null, format);
+    }
+
+    @Test
+    void aFormatOfferedWithToolsNeedsTheToolsCapability() {
+        Set<com.inframesh.node.enums.NodeCapability> objectOnly = Set.of(STRUCTURED_OUTPUT_JSON_OBJECT);
+        Set<com.inframesh.node.enums.NodeCapability> objectWithTools = Set.of(STRUCTURED_OUTPUT_JSON_OBJECT, com.inframesh.node.enums.NodeCapability.STRUCTURED_OUTPUT_WITH_TOOLS);
+
+        assertRefused(withTools(ResponseFormat.jsonObject(), com.inframesh.node.dto.ToolChoice.AUTO), objectOnly, "together with tools");
+        assertRefused(withTools(ResponseFormat.jsonObject(), null), objectOnly, "together with tools");
+        assertThat(ResponseFormatGuard.supports(withTools(ResponseFormat.jsonObject(), com.inframesh.node.dto.ToolChoice.REQUIRED), objectOnly)).isFalse();
+
+        ResponseFormatGuard.check(withTools(ResponseFormat.jsonObject(), com.inframesh.node.dto.ToolChoice.AUTO), objectWithTools);
+        assertThat(ResponseFormatGuard.supports(withTools(ResponseFormat.jsonObject(), com.inframesh.node.dto.ToolChoice.AUTO), objectWithTools)).isTrue();
+        // WITH_TOOLS adds no format.
+        assertRefused(withTools(schema(false), com.inframesh.node.dto.ToolChoice.AUTO), objectWithTools, "JSON_SCHEMA");
+    }
+
+    @Test
+    void toolChoiceNoneOrEarlierToolTurnsAreNotAToolOffer() {
+        Set<com.inframesh.node.enums.NodeCapability> objectOnly = Set.of(STRUCTURED_OUTPUT_JSON_OBJECT);
+        ResponseFormatGuard.check(withTools(ResponseFormat.jsonObject(), com.inframesh.node.dto.ToolChoice.NONE), objectOnly);
+
+        WorkerRequest history = new WorkerRequest(null, java.util.List.of(ChatMessage.user("hi"),
+                new ChatMessage(com.inframesh.node.enums.ChatRole.TOOL, "{\"t\":1}", null, "call_1")), null, java.util.List.of(), null, null, null, null,
+                ResponseFormat.jsonObject());
+        assertThat(history.offersTools()).isFalse();
+        ResponseFormatGuard.check(history, objectOnly);
+
+        // Plain / TEXT requests with tools are untouched.
+        ResponseFormatGuard.check(withTools(null, com.inframesh.node.dto.ToolChoice.AUTO), Set.of());
+        assertThat(ResponseFormatGuard.supports(withTools(new ResponseFormat(ResponseFormat.Type.TEXT, null), com.inframesh.node.dto.ToolChoice.AUTO), Set.of())).isTrue();
+    }
+
+    private static com.inframesh.node.dto.router.RoutingRequest routing(ResponseFormat format) {
+        return new com.inframesh.node.dto.router.RoutingRequest(null, java.util.List.of(ChatMessage.user("hi")), null, null, null, null,
+                java.util.List.of(), null, null, null, format);
+    }
+
+    @Test
+    void aRouterRefusesASchemaItDoesNotJudge() {
+        ResponseFormatGuard.check(routing(null), Set.of());
+        ResponseFormatGuard.check(routing(ResponseFormat.jsonObject()), Set.of());
+        assertThatThrownBy(() -> ResponseFormatGuard.check(routing(schema(false)), Set.of()))
+                .isInstanceOf(NodeRequestException.class).hasMessageContaining("sensitivity");
+        ResponseFormatGuard.check(routing(schema(true)), Set.of(com.inframesh.node.enums.NodeCapability.ROUTING_RESPONSE_SCHEMA_SENSITIVITY));
+        assertThatThrownBy(() -> ResponseFormatGuard.check(routing(ResponseFormat.jsonSchema("bad name", JsonMapper.shared().readTree("{}"), false)),
+                Set.of(com.inframesh.node.enums.NodeCapability.ROUTING_RESPONSE_SCHEMA_SENSITIVITY))).isInstanceOf(NodeRequestException.class);
+    }
+
+    @Test
+    void wrapChecksBeforeTheRouterHandlerRuns() {
+        AtomicInteger calls = new AtomicInteger();
+        NodeRequestHandler<com.inframesh.node.dto.router.RoutingRequest, String> handler = ResponseFormatGuard.wrap(
+                NodeRequestHandler.of(com.inframesh.node.dto.router.RoutingRequest.class, request -> "routed " + calls.incrementAndGet()), Set.of());
+
+        assertThatThrownBy(() -> handler.handle(routing(schema(false)))).isInstanceOf(NodeRequestException.class);
+        assertThat(calls).hasValue(0);
+        assertThat(handler.handle(routing(null))).isEqualTo("routed 1");
+    }
+
+    @Test
+    void newCapabilityNamesAndEndpoints() {
+        assertThat(com.inframesh.node.enums.NodeCapability.parse(java.util.List.of("STRUCTURED_OUTPUT_WITH_TOOLS", "DIRECT_PROTOCOL_V2", "FROM_A_NEWER_SDK")))
+                .containsExactlyInAnyOrder(com.inframesh.node.enums.NodeCapability.STRUCTURED_OUTPUT_WITH_TOOLS, com.inframesh.node.enums.NodeCapability.DIRECT_PROTOCOL_V2);
+        assertThat(java.util.List.of(com.inframesh.node.controller.NodeEndpoints.INVOKE_V2, com.inframesh.node.controller.NodeEndpoints.STREAM_V2,
+                com.inframesh.node.controller.NodeEndpoints.ROUTE_V2, com.inframesh.node.controller.NodeEndpoints.INVOKE,
+                com.inframesh.node.controller.NodeEndpoints.HEALTH))
+                .containsExactly("/api/v2/invoke", "/api/v2/stream", "/api/v2/route", "/api/v1/invoke", "/api/v1/health");
+    }
 }

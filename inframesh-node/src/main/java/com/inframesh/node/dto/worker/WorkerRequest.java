@@ -72,4 +72,12 @@ public record WorkerRequest(
     public boolean isPrivateData() {
         return Boolean.TRUE.equals(privateData);
     }
+
+    /**
+     * Whether the model may call a tool in this request: tools are defined and {@code toolChoice} is not {@code NONE}.
+     * Tool calls / results already in {@code messages} (earlier turns) do not count.
+     */
+    public boolean offersTools() {
+        return !tools.isEmpty() && !(toolChoice != null && toolChoice.mode() == com.inframesh.node.enums.ToolChoiceMode.NONE);
+    }
 }

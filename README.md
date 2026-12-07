@@ -452,9 +452,10 @@ infra:
 ```
 
 A Router declares `ROUTING_RESPONSE_SCHEMA_SENSITIVITY` the same way when its `AUTO` sensitivity judgment really
-covers `RoutingRequest.responseFormat` as well as the messages. It is unrelated to executing structured output, and
-the SDK does not guard Router handlers: a `RoutingRequest` with a format always reaches the Router, and Console decides
-what a Router that does not declare it may do. A Router on `0.1.7` or older drops the field and never sees the schema.
+covers `RoutingRequest.responseFormat` as well as the messages. It is unrelated to executing structured output. Since
+`0.1.9` the SDK also guards Router handlers: a `RoutingRequest` carrying a JSON schema is refused with
+`UNSUPPORTED_RESPONSE_FORMAT` unless the Router declares it (OUTBOUND automatically, DIRECT through
+`ResponseFormatGuard.check(routingRequest, capabilities)`). A Router on `0.1.7` or older drops the field.
 
 - The declared capabilities are reported in health as `capabilities` (DIRECT `GET /api/v1/health` and OUTBOUND
   `HEALTH`), so Console can send a format only to Workers that declare it. A node on an older SDK reports nothing,
@@ -468,6 +469,37 @@ what a Router that does not declare it may do. A Router on `0.1.7` or older drop
   the SDK does not run or verify the runtime.
 - A Worker on `0.1.7` or older ignores `responseFormat` (the field is unknown to it) and would answer with plain text -
   this cannot be fixed from the Worker side, which is why Console must route by the reported capabilities.
+- A Worker's format capabilities cover `invoke` and `stream`: a Worker that streams declares a format only when it also
+  serves it streamed.
+
+#### Formats together with tools (since `0.1.9`)
+
+A request offers tools when it defines tools and `toolChoice` is not `NONE` (`WorkerRequest.offersTools()`; tool calls and
+results from earlier turns in `messages` do not count). Some runtimes stop calling tools once a format is set, so a format
+in such a request also needs `STRUCTURED_OUTPUT_WITH_TOOLS`: the declared formats keep working when tools are offered.
+It adds no format by itself, and without it `ResponseFormatGuard` refuses the combination before your handler runs.
+`ResponseFormatGuard.supports(request, capabilities)` is the same rule; Console uses it to pick Workers. Upgrading the SDK
+declares nothing - a `0.1.8` Worker that took formats with tools now refuses them until it declares the capability.
+
+#### DIRECT v2 endpoints (since `0.1.9`)
+
+Over DIRECT, a `0.1.7` or older node silently ignores a format sent to `/api/v1/invoke`, `/api/v1/stream` or
+`/api/v1/route`. Console therefore sends a request carrying a format (Worker) or a response schema (Router) to a DIRECT node
+only on the v2 paths (`NodeEndpoints`), and only when the node declares `DIRECT_PROTOCOL_V2`:
+
+| Node | v1 (unchanged) | v2 (format / schema requests) |
+|---|---|---|
+| Worker | `POST /api/v1/invoke`, `POST /api/v1/stream` | `POST /api/v2/invoke`, `POST /api/v2/stream` |
+| Router | `POST /api/v1/route` | `POST /api/v2/route` |
+
+- The SDK serves only `GET /api/v1/health`; map the v2 paths to the same handlers as v1 and call
+  `ResponseFormatGuard.check` before any work. A request without a format is served on v2 exactly as on v1.
+- Never answer 404 / 405 from a v2 path for any other reason: Console reads them as "v2 not served", answers
+  `422 STRUCTURED_OUTPUT_NO_WORKER` (Router: a Router error) and never falls back to v1.
+- An older node has no v2 path and answers 404 before running anything (checked against `0.1.7` Worker / Router).
+  That keeps it from running the request; it does not keep the request bytes from reaching that host.
+- `DIRECT_PROTOCOL_V2` says nothing about formats, and OUTBOUND does not use it (capabilities there belong to the
+  connection).
 
 ### Serving streams
 
@@ -649,7 +681,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.8'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.9'
 }
 ```
 
@@ -659,7 +691,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.8</version>
+    <version>0.1.9</version>
 </dependency>
 ```
 
@@ -686,7 +718,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.8'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.9'
 }
 ```
 
