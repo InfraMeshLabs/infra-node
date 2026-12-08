@@ -727,20 +727,38 @@ CPU-only nodes are supported.
 
 ## Authentication
 
-InfraMesh nodes can authenticate incoming requests using:
+Every inbound HTTP request to a node must carry the node API key (`infra.node.api-key`):
 
 ```http
 X-Infra-Api-Key: <NODE_API_KEY>
 ```
 
-Supported authentication modes may include:
+Since `0.1.11` the check is **fail-closed** and identical on Servlet (Spring MVC) and WebFlux:
 
-```text
-API_KEY
-NONE
+- Every path requires the key - the SDK paths (`/api/v1`, `/api/v2`, `/api/v3`), any future API version, and the
+  application's own endpoints. A request without the right key gets `401` before it reaches a handler.
+- Only paths listed in `infra.node.public-paths` (Spring path patterns, none by default) are served without the key,
+  for example an orchestrator probe. A pattern that would open the node API (`/api/**`) fails startup.
+- Ambiguous request paths are rejected with `400` whatever the key: percent-encoded ASCII characters, backslashes,
+  `;` path parameters, empty or dot segments, control characters. Console never sends such paths.
+- Without `infra.node.api-key` every request is rejected with `401` (a warning is logged at startup).
+- The key is compared in constant time and is never logged or echoed.
+- On Servlet, an internal `FORWARD` / `INCLUDE` is checked again on its target path, so a public path cannot hand a
+  request on to a protected handler.
+- CORS preflight (`OPTIONS`) requests are not an exception: nodes are called by Console, not by browsers.
+- A separate Spring Boot management port (`management.server.port`) is served outside this filter. Bind it to a private
+  address or firewall it; endpoints on the application port (including `/actuator/**`) need the key unless listed.
+
+```yaml
+infra:
+  node:
+    api-key: <NODE_API_KEY>
+    public-paths:            # optional
+      - /actuator/health
 ```
 
-`NONE` should only be used in trusted environments.
+Upgrading from `0.1.10` or earlier: any endpoint that was served without the key now needs the key or an explicit
+`public-paths` entry. See the `0.1.11` release notes and the security advisory.
 
 ## Installation
 
@@ -754,7 +772,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.10'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.11'
 }
 ```
 
@@ -764,7 +782,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.10</version>
+    <version>0.1.11</version>
 </dependency>
 ```
 
@@ -791,7 +809,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.10'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.11'
 }
 ```
 
