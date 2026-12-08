@@ -23,7 +23,7 @@ public class NodeHealthService {
         this(systemHealthCollector, gpuHealthCollector, activeRequestCounter, Set.of());
     }
 
-    /** @param capabilities reported as {@code NodeHealthResponse.capabilities} (sorted names) */
+    /** @param capabilities reported as {@code NodeHealthResponse.capabilities} (sorted names), with {@code NodeHealthResponse.CAPABILITY_REVISION} */
     public NodeHealthService(SystemHealthCollector systemHealthCollector, GpuHealthCollector gpuHealthCollector, ActiveRequestCounter activeRequestCounter,
                              Set<NodeCapability> capabilities) {
         this.systemHealthCollector = systemHealthCollector;
@@ -43,7 +43,8 @@ public class NodeHealthService {
                 new RuntimeInfo(
                         activeRequestCounter.get()
                 ),
-                capabilities
+                capabilities,
+                NodeHealthResponse.CAPABILITY_REVISION
         );
     }
 }

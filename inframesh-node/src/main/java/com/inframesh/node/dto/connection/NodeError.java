@@ -41,4 +41,16 @@ public record NodeError(
      * ({@code infra.node.capabilities}), or one that breaks the format contract. Sent before the handler runs.
      */
     public static final String UNSUPPORTED_RESPONSE_FORMAT = "UNSUPPORTED_RESPONSE_FORMAT";
+
+    /**
+     * A Worker received a request that offers tools or carries tool history without declaring
+     * {@code TOOL_CALLING}. Sent before the handler runs ({@code ToolCallingGuard}); a Worker may also throw it itself.
+     */
+    public static final String UNSUPPORTED_TOOL_CALLING = "UNSUPPORTED_TOOL_CALLING";
+
+    /**
+     * A Worker received a forced {@code toolChoice} ({@code REQUIRED} / a named function) it does not declare
+     * ({@code TOOL_CHOICE_REQUIRED} / {@code TOOL_CHOICE_NAMED}). Sent before the handler runs; a Worker may also throw it itself.
+     */
+    public static final String UNSUPPORTED_TOOL_CHOICE = "UNSUPPORTED_TOOL_CHOICE";
 }

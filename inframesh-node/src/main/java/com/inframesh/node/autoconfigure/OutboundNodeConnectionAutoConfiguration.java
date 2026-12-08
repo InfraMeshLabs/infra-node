@@ -1,6 +1,7 @@
 package com.inframesh.node.autoconfigure;
 
 import com.inframesh.node.connection.ResponseFormatGuard;
+import com.inframesh.node.connection.ToolCallingGuard;
 import com.inframesh.node.enums.NodeCapability;
 import com.inframesh.node.properties.NodeProperties;
 
@@ -60,12 +61,14 @@ public class OutboundNodeConnectionAutoConfiguration {
         NodeHealthService health = healthService.getIfAvailable();
         // A Worker handler only sees a responseFormat it declares (infra.node.capabilities, with tools only under
         // STRUCTURED_OUTPUT_WITH_TOOLS) and a Router handler a response schema only under ROUTING_RESPONSE_SCHEMA_SENSITIVITY -
-        // others fail with UNSUPPORTED_RESPONSE_FORMAT before the handler runs. Without NodeProperties nothing is declared.
+        // others fail with UNSUPPORTED_RESPONSE_FORMAT before the handler runs. Then a Worker handler only sees tools / tool history /
+        // a forced toolChoice it declares (TOOL_CALLING, TOOL_CHOICE_*), else UNSUPPORTED_TOOL_CALLING / UNSUPPORTED_TOOL_CHOICE.
+        // The format check runs first (outer wrap). Without NodeProperties nothing is declared.
         NodeProperties node = nodeProperties.getIfAvailable();
         Set<NodeCapability> capabilities = node != null ? node.capabilities() : Set.of();
         return new WebSocketOutboundNodeConnection(
-                properties, ResponseFormatGuard.wrap(requestHandler.getIfAvailable(), capabilities),
-                ResponseFormatGuard.wrap(streamRequestHandler.getIfAvailable(), capabilities),
+                properties, ResponseFormatGuard.wrap(ToolCallingGuard.wrap(requestHandler.getIfAvailable(), capabilities), capabilities),
+                ResponseFormatGuard.wrap(ToolCallingGuard.wrap(streamRequestHandler.getIfAvailable(), capabilities), capabilities),
                 messageHandlers.orderedStream().toList(), health != null ? health::getHealth : null,
                 activeRequestCounter.getIfAvailable());
     }
