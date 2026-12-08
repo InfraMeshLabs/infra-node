@@ -29,6 +29,16 @@ import java.util.Set;
  *     <li>{@link #DIRECT_PROTOCOL_V2} - the node serves the DIRECT v2 endpoints ({@link com.inframesh.node.controller.NodeEndpoints}).</li>
  * </ul>
  * Neither implies a format on its own, and upgrading the SDK declares neither.
+ * <p>
+ * Worker - tool calling (since {@code 0.1.10}, capability revision {@link com.inframesh.node.dto.NodeHealthResponse#CAPABILITY_REVISION}):
+ * <ul>
+ *     <li>{@link #TOOL_CALLING} - the base tool contract; the two below add a forced {@code toolChoice} on top of it and mean
+ *     nothing without it.</li>
+ *     <li>{@link #TOOL_CHOICE_REQUIRED} - {@code toolChoice} {@code REQUIRED}.</li>
+ *     <li>{@link #TOOL_CHOICE_NAMED} - {@code toolChoice} {@code TOOL} (a named function).</li>
+ * </ul>
+ * Like the formats they cover {@code invoke} and {@code stream}. None of them says anything about formats together with
+ * tools - that stays {@link #STRUCTURED_OUTPUT_WITH_TOOLS}. {@link com.inframesh.node.connection.ToolCallingGuard} applies them.
  */
 public enum NodeCapability {
     STRUCTURED_OUTPUT_JSON_OBJECT,
@@ -58,7 +68,29 @@ public enum NodeCapability {
      * such path and refuses it (404) before running anything, where the v1 paths would silently ignore the format. It says
      * nothing about which formats are served, and is not used over OUTBOUND.
      */
-    DIRECT_PROTOCOL_V2;
+    DIRECT_PROTOCOL_V2,
+
+    /**
+     * Worker: tool calling - new tool definitions under {@code AUTO} / {@code NONE}, earlier assistant tool calls and tool results
+     * in {@code messages}, in {@code invoke} and {@code stream}. Without it a request that offers tools
+     * ({@link com.inframesh.node.dto.worker.WorkerRequest#offersTools()}) or carries tool history is refused.
+     */
+    TOOL_CALLING,
+
+    /** Worker: {@code toolChoice} {@code REQUIRED} (the model must call some tool). Only together with {@link #TOOL_CALLING}. */
+    TOOL_CHOICE_REQUIRED,
+
+    /** Worker: {@code toolChoice} {@code TOOL} (the model must call the named function). Only together with {@link #TOOL_CALLING}. */
+    TOOL_CHOICE_NAMED,
+
+    /**
+     * DIRECT Worker: the node serves the v3 endpoints ({@code POST /api/v3/invoke}, and {@code /api/v3/stream} when it streams) with
+     * {@link com.inframesh.node.connection.ResponseFormatGuard} and then {@link com.inframesh.node.connection.ToolCallingGuard} checked
+     * before any work. Console sends a request whose acceptance depends on the revision-2 tool capabilities only on these paths, so a
+     * node replaced by an older one at the same endpoint refuses it (404) instead of running a forced tool choice as {@code AUTO}.
+     * It does not imply {@link #DIRECT_PROTOCOL_V2} or any tool / format capability, and is not used over OUTBOUND.
+     */
+    DIRECT_PROTOCOL_V3;
 
     /**
      * Reads reported capability names: unknown names (from a newer node) and nulls are dropped, never an error,

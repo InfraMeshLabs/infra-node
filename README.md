@@ -501,6 +501,79 @@ only on the v2 paths (`NodeEndpoints`), and only when the node declares `DIRECT_
 - `DIRECT_PROTOCOL_V2` says nothing about formats, and OUTBOUND does not use it (capabilities there belong to the
   connection).
 
+### Tool calling capabilities (since `0.1.10`)
+
+A Worker declares tool calling the same way as formats (`infra.node.capabilities`). Nothing is declared by default:
+
+```yaml
+infra:
+  node:
+    capabilities: TOOL_CALLING, TOOL_CHOICE_REQUIRED, TOOL_CHOICE_NAMED   # only what your runtime adapter really does
+```
+
+| Capability | Covers |
+|---|---|
+| `TOOL_CALLING` | New tool definitions under `toolChoice` `AUTO` / `NONE`, earlier assistant tool calls and tool results in `messages`, in `invoke` and `stream` |
+| `TOOL_CHOICE_REQUIRED` | `toolChoice` `REQUIRED` (some tool must be called) - only together with `TOOL_CALLING` |
+| `TOOL_CHOICE_NAMED` | `toolChoice` `TOOL` (the named function must be called) - only together with `TOOL_CALLING` |
+
+- A request uses tools when it offers tools (`WorkerRequest.offersTools()`) or carries tool history (an assistant message with
+  `toolCalls`, or a `TOOL` message) - `ToolCallingGuard.usesTools`. Absent / empty `tools`, and `NONE` without tool history,
+  are ordinary inference and need nothing; a `REQUIRED` / `TOOL` choice without tools is ordinary inference too.
+- `ToolCallingGuard` refuses undeclared tool use before your handler runs: `UNSUPPORTED_TOOL_CALLING` without `TOOL_CALLING`,
+  `UNSUPPORTED_TOOL_CHOICE` for an undeclared forced choice. `ToolCallingGuard.supports(request, capabilities)` is the same
+  rule; Console uses it to pick Workers.
+- Formats together with tools stay `STRUCTURED_OUTPUT_WITH_TOOLS` (unchanged): `ResponseFormatGuard` is checked first, then
+  `ToolCallingGuard`, so such a request needs both rules to pass. Neither capability implies the other.
+- OUTBOUND: the auto-configuration wraps your `WorkerRequest` request / stream handlers with both guards (format first); a refusal
+  is sent as `ERROR` / `STREAM_ERROR` with the codes above. Router handlers are not affected.
+
+#### Capability revision
+
+Health (DIRECT `GET /api/v1/health` and OUTBOUND `HEALTH`) now also reports `capabilityRevision`. This SDK reports `2`
+(`NodeHealthResponse.CAPABILITY_REVISION`): its `capabilities` are a complete declaration of the tool capabilities, so a tool
+capability that is not listed is **not supported**. `NodeHealthResponse.declaresToolCapabilities()` reads it.
+
+| Health | Meaning for tool calling |
+|---|---|
+| No `capabilityRevision` (SDK `0.1.9` and older, or health built with the old constructors) | Unknown - the node could not say |
+| `capabilityRevision: 2` + capability listed | Supported |
+| `capabilityRevision: 2` + capability not listed | Not supported |
+| Any other revision | Unknown - never read as `2` |
+
+The revision is a contract number, independent of the SDK version string and of the DIRECT endpoint version. The existing
+`NodeHealthResponse` constructors still work and report no revision.
+
+#### Upgrading to `0.1.10` (intentional compatibility change)
+
+- **A Worker that serves tools must declare `TOOL_CALLING` when it upgrades.** The SDK reports revision `2` automatically, so an
+  upgraded Worker that declares nothing refuses tool requests before its handler (OUTBOUND), and Console stops sending them to it.
+  That includes a Worker declaring `STRUCTURED_OUTPUT_WITH_TOOLS` - the combination still needs `TOOL_CALLING`.
+- **Forced tool choices need an explicit declaration.** Console sends `REQUIRED` / a named function only to Workers declaring
+  `TOOL_CHOICE_REQUIRED` / `TOOL_CHOICE_NAMED`. A Worker on `0.1.9` or older cannot declare them, so it no longer receives such
+  requests; ordinary inference, streaming, `AUTO` tool calling and tool history keep working with it as before.
+- Error codes: `NodeError.UNSUPPORTED_TOOL_CALLING` / `UNSUPPORTED_TOOL_CHOICE` are the strings Workers already used; a Worker may
+  still send its own codes (`NodeRequestException`).
+
+#### DIRECT v3 endpoints
+
+A `0.1.9` node may already serve the v2 paths without knowing the tool contract, so v2 cannot protect a forced tool choice: if
+the same endpoint is replaced by an older node before Console's next health check, a v2 request would be run as `AUTO`. Console
+therefore sends a request whose acceptance depends on the revision-2 tool capabilities (at least a forced `toolChoice`) only on
+the v3 paths, and only when the node declares `DIRECT_PROTOCOL_V3`:
+
+| Node | v1 / v2 (unchanged) | v3 |
+|---|---|---|
+| Worker | `/api/v1/invoke`, `/api/v1/stream`, `/api/v2/invoke`, `/api/v2/stream` | `POST /api/v3/invoke`, `POST /api/v3/stream` |
+| Router | `/api/v1/route`, `/api/v2/route` | none |
+
+- The SDK does not own these endpoints: map the v3 paths to the same handlers and call `ResponseFormatGuard.check` and then
+  `ToolCallingGuard.check` before any work. A v3 request may carry a format as well; both guards apply.
+- Never answer 404 / 405 from a v3 path for any other reason: Console reads them as "v3 not served" and does not retry on v1 / v2.
+  An older node has no v3 path and answers 404 before running anything.
+- `DIRECT_PROTOCOL_V3` says nothing about tool or format support and does not imply `DIRECT_PROTOCOL_V2`; declare each one you serve.
+  A node serving v3 should apply `ToolCallingGuard` on v1 / v2 as well.
+
 ### Serving streams
 
 Register a `NodeStreamRequestHandler` bean to serve `STREAM_REQUEST`. It returns a
@@ -681,7 +754,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.9'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.10'
 }
 ```
 
@@ -691,7 +764,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.9</version>
+    <version>0.1.10</version>
 </dependency>
 ```
 
@@ -718,7 +791,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.9'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.10'
 }
 ```
 

@@ -11,6 +11,15 @@ package com.inframesh.node.controller;
  *     (Console reads those as "v2 not served"). A request without a format is served on v2 exactly as on v1.</li>
  * </ul>
  * A node that serves v2 should check v1 requests too, so a format sent there is refused rather than ignored.
+ * <ul>
+ *     <li>v3 ({@link #INVOKE_V3}, {@link #STREAM_V3}, Worker only) - requests whose acceptance depends on the revision-2 tool
+ *     capabilities (at least a forced {@code toolChoice}); they may carry a response format too. Serve them only together with
+ *     {@link com.inframesh.node.enums.NodeCapability#DIRECT_PROTOCOL_V3}, call
+ *     {@link com.inframesh.node.connection.ResponseFormatGuard#check} and then {@link com.inframesh.node.connection.ToolCallingGuard#check}
+ *     before any work, and never answer 404 / 405 from them (Console reads those as "v3 not served" and does not retry the request
+ *     on v1 / v2). A request without tools or a format is served on v3 exactly as on v1. v3 does not imply v2, and v1 / v2 keep
+ *     their meaning - a node that serves v3 should apply {@code ToolCallingGuard} on v1 / v2 too.</li>
+ * </ul>
  */
 public final class NodeEndpoints {
 
@@ -23,6 +32,9 @@ public final class NodeEndpoints {
     public static final String INVOKE_V2 = "/api/v2/invoke";
     public static final String STREAM_V2 = "/api/v2/stream";
     public static final String ROUTE_V2 = "/api/v2/route";
+
+    public static final String INVOKE_V3 = "/api/v3/invoke";
+    public static final String STREAM_V3 = "/api/v3/stream";
 
     private NodeEndpoints() {
     }
