@@ -800,18 +800,29 @@ Publish to Maven Local:
 ./gradlew publishToMavenLocal
 ```
 
-Use the local publication from another Gradle project:
+Use the local publication from another Gradle project without changing that project's
+repositories: build it with an init script (kept outside the project) that lets only
+`inframesh-node` come from `~/.m2`. Everything else still resolves from Maven Central, and the
+project's own build keeps using the released artifact:
 
 ```gradle
-repositories {
-    mavenLocal()
-    mavenCentral()
-}
-
-dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.11'
+// local-sdk.gradle
+allprojects {
+    repositories {
+        exclusiveContent {
+            forRepository { mavenLocal() }
+            filter { includeModule('io.github.inframeshai', 'inframesh-node') }
+        }
+    }
 }
 ```
+
+```bash
+./gradlew -I /path/to/local-sdk.gradle build
+```
+
+Do not add a plain `mavenLocal()` to a project's repositories: any artifact in `~/.m2` with the
+same coordinates would then be used instead of the one on Maven Central.
 
 ## Requirements
 
