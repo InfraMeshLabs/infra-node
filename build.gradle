@@ -4,7 +4,7 @@ plugins {
 
 allprojects {
     group = 'io.github.inframeshai'
-    version = '0.1.13'
+    version = '0.1.14'
 
     repositories {
         mavenCentral()
@@ -51,6 +51,9 @@ subprojects {
 
         dependencies {
             internalPlatform platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
+            // Security patch (0.1.14): the higher Jackson 3 BOM wins over the version the Boot BOM picks, and the resolved
+            // version is what the POM / Gradle Module Metadata publish (versionMapping), so consumers get it as well.
+            internalPlatform platform("tools.jackson:jackson-bom:${jacksonBomVersion}")
         }
     }
 }
