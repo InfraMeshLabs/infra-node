@@ -496,7 +496,9 @@ class OutboundRequestCancellationTest {
 
         connection.stop(); // disconnect (cancels both) + messageExecutor.shutdownNow()
         awaitValue(counter::get, 1);
-        assertThat(connection.activeRequestEntries()).isEqualTo(1); // the stubborn one is still running
+        // The polite request's counter is decremented before its registry entry is removed (OutboundRequestRegistry.end),
+        // so wait for the entry count as well - the stubborn one is still running.
+        awaitValue(connection::activeRequestEntries, 1);
 
         release.countDown();
         awaitValue(counter::get, 0);
