@@ -25,6 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.http.WebSocket;
 import java.time.Duration;
@@ -1277,7 +1278,8 @@ class WebSocketOutboundNodeConnectionTest {
     }
 
     private int allocateClosedPort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
+        // Same address the tests connect to (http://127.0.0.1:port). The port can still be taken by someone else after close.
+        try (ServerSocket socket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
             return socket.getLocalPort();
         }
     }

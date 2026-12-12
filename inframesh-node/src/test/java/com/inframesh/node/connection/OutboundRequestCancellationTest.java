@@ -51,7 +51,10 @@ class OutboundRequestCancellationTest {
     @AfterEach
     void tearDown() throws Exception {
         if (connection != null) {
+            // stop() only shuts down a connection opened through start() (SmartLifecycle); most tests open it with
+            // connect(), so without disconnect() it kept reconnecting to the closed server for the rest of the test run.
             connection.stop();
+            connection.disconnect();
         }
         if (server != null) {
             server.close();
@@ -493,7 +496,9 @@ class OutboundRequestCancellationTest {
 
         connection.stop(); // disconnect (cancels both) + messageExecutor.shutdownNow()
         awaitValue(counter::get, 1);
-        assertThat(connection.activeRequestEntries()).isEqualTo(1); // the stubborn one is still running
+        // The polite request's counter is decremented before its registry entry is removed (OutboundRequestRegistry.end),
+        // so wait for the entry count as well - the stubborn one is still running.
+        awaitValue(connection::activeRequestEntries, 1);
 
         release.countDown();
         awaitValue(counter::get, 0);

@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -49,7 +50,9 @@ final class FakeConsoleServer implements AutoCloseable {
     private final AtomicInteger pings = new AtomicInteger();
 
     FakeConsoleServer() throws IOException {
-        this.serverSocket = new ServerSocket(0);
+        // Bound to 127.0.0.1, the address baseUrl() hands to the client. A wildcard bind could share its port with another
+        // listener bound to 127.0.0.1 (macOS, SO_REUSEADDR), and the client would then reach that listener instead.
+        this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         executor.submit(this::acceptLoop);
     }
 

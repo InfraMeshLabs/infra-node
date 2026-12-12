@@ -688,7 +688,7 @@ To send an envelope yourself, inject `OutboundNodeConnection` (`connect`, `disco
 | Authentication | `X-Infra-Node-Id` and `X-Infra-Node-Credential` handshake headers. The credential never appears in the URL, a query parameter, a `NodeEnvelope`, a heartbeat, a log line, or an exception message. |
 | Lifecycle | Spring `SmartLifecycle`: connects when the context starts. A connection failure never fails startup — it is logged and retried. |
 | Heartbeat | `NodeEnvelope<NodeHeartbeat>` every `heartbeat-interval` while connected; stopped on disconnect, restarted after reconnect. |
-| Response detection (since `0.1.13`) | Each heartbeat also sends a standard WebSocket Ping (Console's servlet container answers with a Pong; no new InfraMesh message). If no frame at all (Pong, Ping or message) arrives for `response-timeout` (default 30s, `0` disables), the connection is aborted and the normal reconnect runs - same `nodeId` / `credential`, in-flight requests on it are cancelled as on any disconnect. Detects a Console that keeps the TCP connection open but no longer runs (paused process, an Active-Passive Console that lost its role). Detection takes up to `response-timeout + heartbeat-interval`. A proxy in between must pass Ping / Pong frames (TCP / HTTP Upgrade proxies do; a proxy that answers Pings itself would hide a stopped Console). Works with any Console version. |
+| Response detection (since `0.1.13`) | Each heartbeat also sends a standard WebSocket Ping (Console's servlet container answers with a Pong; no new InfraMesh message). If no frame at all (Pong, Ping or message) arrives for `response-timeout` (default 30s, `0` disables), the connection is aborted and the normal reconnect runs - same `nodeId` / `credential`, in-flight requests on it are cancelled as on any disconnect. Detects a Console that keeps the TCP connection open but no longer runs (paused process, an Active-Passive Console that lost its role). Detection takes up to `response-timeout + heartbeat-interval`. A proxy in between must pass Ping / Pong frames (TCP / HTTP Upgrade proxies do; a proxy that answers Pings itself would hide a stopped Console). A Pong only shows that the Console process answers - not that it can serve requests or holds the active role (Console enforces that itself by rejecting or closing connections). Works with any Console version. |
 | Reconnect | Exponential backoff with full jitter: attempt `n` waits a random delay in `[initial-delay, min(initial-delay × 2ⁿ, max-delay)]`. Same `nodeId`/`credential`; never re-registers. Concurrent close/error/handshake-failure events schedule a single reconnect. |
 | Connection identity | A late `RESPONSE` for a `REQUEST` received on a connection that has since been replaced is dropped rather than sent over the new connection. Late events from a replaced connection do not affect the current one. |
 | Shutdown | Forbid reconnects → cancel a pending reconnect → stop heartbeat → close the socket. A handshake that completes after shutdown began is closed immediately instead of reviving the connection. |
@@ -814,7 +814,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.11'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.13'
 }
 ```
 
@@ -824,9 +824,35 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.11</version>
+    <version>0.1.13</version>
 </dependency>
 ```
+
+### Dependency versions and Jackson security
+
+The SDK brings Jackson 3 (`tools.jackson.core:jackson-databind`, an `api` dependency) and a few Spring
+modules as ordinary versioned dependencies - it does not force versions on your build (no enforced
+platform, no resolution strategy). `0.1.13` and earlier publish `jackson-databind` / `jackson-core` 3.1.5,
+which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24, GHSA-7hhh-6rmp-j9qf, GHSA-p6pp-m3f8-5c89).
+A security patch release `0.1.14` (Jackson 3.1.8) is in preparation and not published yet.
+
+Which Jackson your application actually runs depends on how your build manages versions, with any SDK release:
+
+- Spring Boot dependency management (the `io.spring.dependency-management` plugin, or the Maven parent /
+  BOM import): Jackson and Spring come from **your** Spring Boot version. Spring Boot 4.2.0 picks Jackson
+  3.1.8; Spring Boot 4.0.0 - 4.0.8 pick a Jackson 3 below 3.1.7 (4.0.0 picks 3.0.2), which these advisories
+  affect.
+- A Gradle `platform(...)` import of the Spring Boot BOM: the higher version wins, so the version the SDK
+  publishes is kept.
+
+This is a security recommendation, not a runtime requirement - the SDK still runs on Spring Boot 4.0.0 (see
+[Requirements](#requirements)). On Spring Boot 4.0.0 - 4.0.8 with dependency management, either upgrade to a
+Spring Boot 4.x release whose Jackson includes the fixes (4.0.9 or later), or manage all Jackson 3 modules
+consistently at a fixed version (for example through the `tools.jackson:jackson-bom` version) - raising
+only `jackson-databind` leaves `jackson-core` and the other modules at the old version. Check what your
+build really resolves (`./gradlew dependencyInsight --dependency jackson --configuration runtimeClasspath`
+or `mvn dependency:tree -Dincludes=tools.jackson.core`). The SDK cannot protect against a build that pins
+an older, vulnerable version.
 
 ## Local Development
 
@@ -868,8 +894,15 @@ same coordinates would then be used instead of the one on Maven Central.
 
 ## Requirements
 
-- Java 17+
-- Spring Framework / Spring Boot for Spring-specific integrations
+- Java 17 or later
+- Spring Boot 4.x with Spring Framework 7.x and Jackson 3.x (`tools.jackson`) - Servlet (Spring MVC) and Reactive
+  (WebFlux) applications
+- Spring Boot 3.x is not supported (Spring Framework 6 / Jackson 2)
+
+Verified at runtime with Spring Boot 4.0.0 and 4.2.0 (Servlet and Reactive, DIRECT and OUTBOUND auto-configuration).
+Other 4.x versions are expected to work but were not each tested; compatibility with a future Spring Boot 5.x is not
+guaranteed. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
+[Dependency versions and Jackson security](#dependency-versions-and-jackson-security).
 
 ## Versioning
 
