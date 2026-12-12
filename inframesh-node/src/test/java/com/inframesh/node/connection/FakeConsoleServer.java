@@ -30,7 +30,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Accepts the handshake, records the request headers, and decodes/queues
  * client text frames. It does not send any application-level message back -
  * the client under test reaches CONNECTED purely from a successful
- * handshake, matching the outbound protocol contract.
+ * handshake, matching the outbound protocol contract. Like a servlet container it
+ * answers WebSocket Pings with a Pong (not queued as text) - {@link #freeze()} stops
+ * that to act as a Console that keeps the TCP connection but no longer runs.
  */
 final class FakeConsoleServer implements AutoCloseable {
 
@@ -43,6 +45,8 @@ final class FakeConsoleServer implements AutoCloseable {
     private final AtomicInteger closeFrames = new AtomicInteger();
     private volatile CountDownLatch handshakeGate = new CountDownLatch(0);
     private volatile Socket currentSocket;
+    private volatile boolean frozen;
+    private final AtomicInteger pings = new AtomicInteger();
 
     FakeConsoleServer() throws IOException {
         this.serverSocket = new ServerSocket(0);
@@ -104,7 +108,7 @@ final class FakeConsoleServer implements AutoCloseable {
 
             InputStream in = socket.getInputStream();
             String text;
-            while ((text = readTextFrame(in)) != null) {
+            while ((text = readTextFrame(in, out)) != null) {
                 receivedTextFrames.offer(text);
             }
         } catch (Exception e) {
@@ -122,7 +126,8 @@ final class FakeConsoleServer implements AutoCloseable {
         }
     }
 
-    private String readTextFrame(InputStream in) throws IOException {
+    private String readTextFrame(InputStream in, OutputStream out) throws IOException {
+      while (true) {
         int b1 = in.read();
         if (b1 == -1) {
             return null;
@@ -162,8 +167,24 @@ final class FakeConsoleServer implements AutoCloseable {
             closeFrames.incrementAndGet();
             return null; // close frame
         }
+        if (opcode == 0x9) { // Ping -> Pong with the same payload, unless frozen
+            pings.incrementAndGet();
+            if (!frozen) {
+                synchronized (out) {
+                    out.write(0x8A);
+                    out.write(payload.length);
+                    out.write(payload);
+                    out.flush();
+                }
+            }
+            continue;
+        }
+        if (opcode == 0xA) { // unsolicited Pong
+            continue;
+        }
 
         return new String(payload, StandardCharsets.UTF_8);
+      }
     }
 
     private void readFully(InputStream in, byte[] buffer) throws IOException {
@@ -195,6 +216,19 @@ final class FakeConsoleServer implements AutoCloseable {
 
     void releaseHandshakes() {
         handshakeGate.countDown();
+    }
+
+    /** Stops answering Pings (the TCP connection and frame reading stay) - a paused / frozen Console. */
+    void freeze() {
+        frozen = true;
+    }
+
+    void unfreeze() {
+        frozen = false;
+    }
+
+    int pingsReceived() {
+        return pings.get();
     }
 
     int closeFramesReceived() {

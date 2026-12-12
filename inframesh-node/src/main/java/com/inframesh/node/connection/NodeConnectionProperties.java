@@ -93,6 +93,18 @@ public class NodeConnectionProperties {
         private Duration healthInterval = Duration.ofSeconds(30);
 
         /**
+         * Maximum time without any frame from Console (a Pong to the WebSocket Ping sent with every
+         * HEARTBEAT, or any message) before the connection is treated as lost: it is aborted and the
+         * normal reconnect / backoff path runs (same nodeId and credential, no re-registration).
+         * Catches a Console that keeps the TCP connection open but no longer processes it - a paused or
+         * frozen process, or an Active-Passive Console that lost its role but has not closed yet.
+         * Checked on each heartbeat, so detection takes up to {@code responseTimeout + heartbeatInterval}.
+         * Default 30s = 3 heartbeats (Console's own heartbeat-timeout default is also 30s). {@code 0} disables
+         * the check (0.1.12 behavior). Since 0.1.13.
+         */
+        private Duration responseTimeout = Duration.ofSeconds(30);
+
+        /**
          * Reconnect backoff settings (exponential backoff with full jitter).
          */
         private final Reconnect reconnect = new Reconnect();
@@ -111,6 +123,14 @@ public class NodeConnectionProperties {
 
         public void setHealthInterval(Duration healthInterval) {
             this.healthInterval = healthInterval;
+        }
+
+        public Duration getResponseTimeout() {
+            return responseTimeout;
+        }
+
+        public void setResponseTimeout(Duration responseTimeout) {
+            this.responseTimeout = responseTimeout;
         }
 
         public Reconnect getReconnect() {
