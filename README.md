@@ -814,7 +814,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.13'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.14'
 }
 ```
 
@@ -824,7 +824,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.13</version>
+    <version>0.1.14</version>
 </dependency>
 ```
 
@@ -834,7 +834,7 @@ The SDK brings Jackson 3 (`tools.jackson.core:jackson-databind`, an `api` depend
 modules as ordinary versioned dependencies - it does not force versions on your build (no enforced
 platform, no resolution strategy). `0.1.13` and earlier publish `jackson-databind` / `jackson-core` 3.1.5,
 which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24, GHSA-7hhh-6rmp-j9qf, GHSA-p6pp-m3f8-5c89).
-A security patch release `0.1.14` (Jackson 3.1.8) is in preparation and not published yet.
+`0.1.14` publishes Jackson 3.1.8 (security patch release).
 
 Which Jackson your application actually runs depends on how your build manages versions, with any SDK release:
 
