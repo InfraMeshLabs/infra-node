@@ -182,13 +182,18 @@ class DirectRouteRegistryTest {
             });
             await(barrier);
             boolean started = big.start(call);
-            Status status = cancel.get(5, TimeUnit.SECONDS);
+            // This thread plays the handler: when the cancel finds the call running it interrupts this thread, possibly before the
+            // future completes. Wait uninterruptibly (join keeps the interrupt status) so the expected cancel interrupt is asserted
+            // below instead of aborting the wait.
+            Status status = cancel.orTimeout(5, TimeUnit.SECONDS).join();
             if (started) {
                 assertThat(status).isEqualTo(Status.CANCEL_REQUESTED);
+                assertThat(Thread.currentThread().isInterrupted()).as("cancel signalled the running call").isTrue();
                 big.end(call);
                 assertThat(Thread.currentThread().isInterrupted()).isFalse();
             } else {
                 assertThat(status).isEqualTo(Status.NOT_RUNNING);
+                assertThat(Thread.currentThread().isInterrupted()).as("a refused call is never interrupted").isFalse();
             }
         }
         assertThat(big.runningCount()).isZero();
