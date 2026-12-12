@@ -814,7 +814,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.14'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.13'
 }
 ```
 
@@ -824,16 +824,17 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.14</version>
+    <version>0.1.13</version>
 </dependency>
 ```
 
 The SDK brings Jackson 3 (`tools.jackson.core:jackson-databind`, an `api` dependency) and a few Spring
-modules as ordinary versioned dependencies. `0.1.14` publishes `jackson-databind` / `jackson-core` 3.1.8;
-`0.1.13` and earlier publish 3.1.5, which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24,
-GHSA-7hhh-6rmp-j9qf) - upgrade to `0.1.14`. If your build manages these versions itself (for example the
-Spring Boot dependency management), your build's versions win; the SDK cannot protect against a build that
-pins an older, vulnerable version.
+modules as ordinary versioned dependencies. `0.1.13` and earlier publish `jackson-databind` / `jackson-core`
+3.1.5, which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24, GHSA-7hhh-6rmp-j9qf). A security
+patch release `0.1.14` (Jackson 3.1.8) is in preparation and not published yet. Until then, a build that
+uses Spring Boot dependency management already resolves a fixed Jackson (Spring Boot 4.2.0 picks 3.1.8);
+otherwise declare `tools.jackson.core:jackson-databind` 3.1.8 yourself. The SDK cannot protect against a
+build that pins an older, vulnerable version.
 
 ## Local Development
 
