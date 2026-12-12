@@ -19,6 +19,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
@@ -118,6 +119,8 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
     private volatile WebSocket webSocket;
     private volatile ScheduledFuture<?> heartbeatTask;
+    // Last time (System.nanoTime) any frame arrived from Console on the current connection - text, Ping or Pong.
+    private volatile long lastInboundNanos;
     private volatile ScheduledFuture<?> healthTask;
     private volatile ScheduledFuture<?> reconnectTask;
 
@@ -423,11 +426,32 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         }
     }
 
+    // Every heartbeat also sends a standard WebSocket Ping (Console's container answers it with a Pong - no new
+    // InfraMesh message). Console sends nothing on an idle connection otherwise, so without the Pong a Console that
+    // still holds the TCP connection but no longer runs (paused / frozen process) looked connected forever (0.1.12).
+    // No frame for responseTimeout -> abort and take the normal disconnect / reconnect path.
     private void sendHeartbeat() {
         if (state.get() != NodeConnectionState.CONNECTED) {
             return;
         }
+        WebSocket current = webSocket;
+        Duration timeout = properties.getOutbound().getResponseTimeout();
+        if (current != null && timeout != null && !timeout.isZero() && !timeout.isNegative()
+                && System.nanoTime() - lastInboundNanos > timeout.toNanos()) {
+            log.warn("No response from InfraMesh Console for more than {}ms - closing the connection and reconnecting", timeout.toMillis());
+            current.abort();
+            handleDisconnected(current);
+            return;
+        }
         send(newEnvelope(NodeMessageType.HEARTBEAT, null, new NodeHeartbeat()));
+        if (current != null) {
+            try {
+                // A Ping still outstanding (IllegalStateException) or a closed output just skips this round.
+                current.sendPing(ByteBuffer.allocate(0)).exceptionally(error -> null);
+            } catch (RuntimeException e) {
+                log.debug("Ping not sent: {}", e.toString());
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -533,6 +557,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
                 return;
             }
 
+            lastInboundNanos = System.nanoTime();
             WebSocketOutboundNodeConnection.this.webSocket = webSocket;
             backoff.reset();
             state.set(NodeConnectionState.CONNECTED);
@@ -544,6 +569,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
         @Override
         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+            lastInboundNanos = System.nanoTime();
             buffer.append(data);
             webSocket.request(1);
 
@@ -552,6 +578,21 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
                 buffer.setLength(0);
                 handleMessage(webSocket, json);
             }
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
+            lastInboundNanos = System.nanoTime();
+            webSocket.request(1);
+            return null;
+        }
+
+        // java.net.http.WebSocket answers a Ping with a Pong by itself; a Ping also proves Console is alive.
+        @Override
+        public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
+            lastInboundNanos = System.nanoTime();
+            webSocket.request(1);
             return null;
         }
 

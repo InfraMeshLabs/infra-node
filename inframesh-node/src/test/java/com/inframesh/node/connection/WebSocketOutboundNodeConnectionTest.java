@@ -193,6 +193,61 @@ class WebSocketOutboundNodeConnectionTest {
         assertThat(connection.reconnectAttempts()).isZero();
     }
 
+    // ------------------------------------------------------------------
+    // Response detection (0.1.13): WebSocket Ping / Pong on every heartbeat
+    // ------------------------------------------------------------------
+
+    @Test
+    void responsiveConsole_keepsTheConnection_whilePongsArrive() throws Exception {
+        server = new FakeConsoleServer();
+        connection = newConnection(options(server.baseUrl()).heartbeat(Duration.ofMillis(100)).responseTimeout(Duration.ofMillis(400)));
+
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        Thread.sleep(1500);   // several response timeouts long - every heartbeat is answered by a Pong
+
+        assertThat(connection.currentState()).isEqualTo(NodeConnectionState.CONNECTED);
+        assertThat(server.pingsReceived()).isGreaterThanOrEqualTo(5);
+        assertThat(server.awaitHandshakeHeaders(0)).as("no reconnect").isNull();
+    }
+
+    @Test
+    void frozenConsole_isDetected_andTheSameIdentityReconnects() throws Exception {
+        UUID nodeId = UUID.randomUUID();
+        server = new FakeConsoleServer();
+        connection = newConnection(options(server.baseUrl()).nodeId(nodeId).credential("frozen-credential")
+                .heartbeat(Duration.ofMillis(100)).responseTimeout(Duration.ofMillis(400)).reconnect(Duration.ofMillis(50), Duration.ofMillis(200)));
+
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+
+        server.freeze();      // TCP stays open, frames are still read, no Pong any more
+        long frozenAt = System.nanoTime();
+        Map<String, String> reconnect = server.awaitHandshakeHeaders(5);
+
+        assertThat(reconnect).as("detected and reconnected").isNotNull();
+        assertThat(Duration.ofNanos(System.nanoTime() - frozenAt)).isLessThan(Duration.ofSeconds(3));
+        assertThat(reconnect.get("X-Infra-Node-Id")).isEqualTo(nodeId.toString());
+        assertThat(reconnect.get("X-Infra-Node-Credential")).isEqualTo("frozen-credential");
+    }
+
+    @Test
+    void responseTimeoutZero_disablesTheCheck() throws Exception {
+        server = new FakeConsoleServer();
+        server.freeze();
+        connection = newConnection(options(server.baseUrl()).heartbeat(Duration.ofMillis(100)).responseTimeout(Duration.ZERO));
+
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        Thread.sleep(800);
+
+        assertThat(connection.currentState()).isEqualTo(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(0)).isNull();
+    }
+
     @Test
     void consoleUnavailable_doesNotThrowAndSchedulesReconnect() throws Exception {
         connection = newConnection(options("http://127.0.0.1:" + allocateClosedPort())
@@ -1239,6 +1294,9 @@ class WebSocketOutboundNodeConnectionTest {
         properties.setCredential(options.credential);
         properties.getOutbound().setHeartbeatInterval(options.heartbeat);
         properties.getOutbound().setHealthInterval(options.healthInterval);
+        if (options.responseTimeout != null) {
+            properties.getOutbound().setResponseTimeout(options.responseTimeout);
+        }
         properties.getOutbound().getReconnect().setInitialDelay(options.reconnectInitial);
         properties.getOutbound().getReconnect().setMaxDelay(options.reconnectMax);
         return new WebSocketOutboundNodeConnection(
@@ -1259,6 +1317,7 @@ class WebSocketOutboundNodeConnectionTest {
         private Supplier<NodeHealthResponse> healthSource;
         private NodeStreamRequestHandler<?, ?> streamRequestHandler;
         private ActiveRequestCounter counter;
+        private Duration responseTimeout;
 
         private Options(String consoleUrl) {
             this.consoleUrl = consoleUrl;
@@ -1276,6 +1335,11 @@ class WebSocketOutboundNodeConnectionTest {
 
         Options heartbeat(Duration value) {
             heartbeat = value;
+            return this;
+        }
+
+        Options responseTimeout(Duration value) {
+            responseTimeout = value;
             return this;
         }
 
