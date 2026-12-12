@@ -828,16 +828,31 @@ dependencies {
 </dependency>
 ```
 
+### Dependency versions and Jackson security
+
 The SDK brings Jackson 3 (`tools.jackson.core:jackson-databind`, an `api` dependency) and a few Spring
-modules as ordinary versioned dependencies. `0.1.13` and earlier publish `jackson-databind` / `jackson-core`
-3.1.5, which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24, GHSA-7hhh-6rmp-j9qf). A security
-patch release `0.1.14` (Jackson 3.1.8) is in preparation and not published yet. The SDK does not force
-versions on your build: with Spring Boot dependency management (the `io.spring.dependency-management`
-plugin or the Maven parent / BOM import) Jackson and Spring come from your Spring Boot version, with any
-SDK release. Spring Boot 4.2.0 picks Jackson 3.1.8; Spring Boot 4.0.0 - 4.0.8 pick a Jackson 3 below 3.1.7
-(4.0.0 picks 3.0.2), so upgrade Spring Boot (4.0.9 or later) or set the Jackson version yourself. A Gradle
-`platform(...)` import keeps the higher version the SDK publishes. The SDK cannot protect against a build
-that pins an older, vulnerable version.
+modules as ordinary versioned dependencies - it does not force versions on your build (no enforced
+platform, no resolution strategy). `0.1.13` and earlier publish `jackson-databind` / `jackson-core` 3.1.5,
+which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24, GHSA-7hhh-6rmp-j9qf, GHSA-p6pp-m3f8-5c89).
+A security patch release `0.1.14` (Jackson 3.1.8) is in preparation and not published yet.
+
+Which Jackson your application actually runs depends on how your build manages versions, with any SDK release:
+
+- Spring Boot dependency management (the `io.spring.dependency-management` plugin, or the Maven parent /
+  BOM import): Jackson and Spring come from **your** Spring Boot version. Spring Boot 4.2.0 picks Jackson
+  3.1.8; Spring Boot 4.0.0 - 4.0.8 pick a Jackson 3 below 3.1.7 (4.0.0 picks 3.0.2), which these advisories
+  affect.
+- A Gradle `platform(...)` import of the Spring Boot BOM: the higher version wins, so the version the SDK
+  publishes is kept.
+
+This is a security recommendation, not a runtime requirement - the SDK still runs on Spring Boot 4.0.0 (see
+[Requirements](#requirements)). On Spring Boot 4.0.0 - 4.0.8 with dependency management, either upgrade to a
+Spring Boot 4.x release whose Jackson includes the fixes (4.0.9 or later), or manage all Jackson 3 modules
+consistently at a fixed version (for example through the `tools.jackson:jackson-bom` version) - raising
+only `jackson-databind` leaves `jackson-core` and the other modules at the old version. Check what your
+build really resolves (`./gradlew dependencyInsight --dependency jackson --configuration runtimeClasspath`
+or `mvn dependency:tree -Dincludes=tools.jackson.core`). The SDK cannot protect against a build that pins
+an older, vulnerable version.
 
 ## Local Development
 
@@ -879,8 +894,15 @@ same coordinates would then be used instead of the one on Maven Central.
 
 ## Requirements
 
-- Java 17+
-- Spring Framework / Spring Boot for Spring-specific integrations
+- Java 17 or later
+- Spring Boot 4.x with Spring Framework 7.x and Jackson 3.x (`tools.jackson`) - Servlet (Spring MVC) and Reactive
+  (WebFlux) applications
+- Spring Boot 3.x is not supported (Spring Framework 6 / Jackson 2)
+
+Verified at runtime with Spring Boot 4.0.0 and 4.2.0 (Servlet and Reactive, DIRECT and OUTBOUND auto-configuration).
+Other 4.x versions are expected to work but were not each tested; compatibility with a future Spring Boot 5.x is not
+guaranteed. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
+[Dependency versions and Jackson security](#dependency-versions-and-jackson-security).
 
 ## Versioning
 
