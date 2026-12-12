@@ -20,6 +20,10 @@ package com.inframesh.node.controller;
  *     on v1 / v2). A request without tools or a format is served on v3 exactly as on v1. v3 does not imply v2, and v1 / v2 keep
  *     their meaning - a node that serves v3 should apply {@code ToolCallingGuard} on v1 / v2 too.</li>
  * </ul>
+ * DIRECT route cancel (since {@code 0.1.12}, Router only, {@link com.inframesh.node.enums.NodeCapability#DIRECT_ROUTE_CANCEL}): Console
+ * sends {@link #ROUTE_CALL_ID_HEADER} - a new UUID for every Router call, never the inference request id - on {@link #ROUTE} /
+ * {@link #ROUTE_V2}, and {@code POST} {@link #ROUTE_CANCEL} with the same header when it gave up on that call. The SDK serves both
+ * sides (it tracks the call around the Router's handler); a node without the capability ignores the header.
  */
 public final class NodeEndpoints {
 
@@ -32,10 +36,26 @@ public final class NodeEndpoints {
     public static final String INVOKE_V2 = "/api/v2/invoke";
     public static final String STREAM_V2 = "/api/v2/stream";
     public static final String ROUTE_V2 = "/api/v2/route";
+    public static final String ROUTE_CANCEL = "/api/v1/route/cancel";
+
+    /** Per-call id of a DIRECT route call (a UUID), see {@link #ROUTE_CANCEL}. */
+    public static final String ROUTE_CALL_ID_HEADER = "X-Infra-Route-Call-Id";
 
     public static final String INVOKE_V3 = "/api/v3/invoke";
     public static final String STREAM_V3 = "/api/v3/stream";
 
     private NodeEndpoints() {
+    }
+
+    /** The canonical form of a {@link #ROUTE_CALL_ID_HEADER} value, or null when it is absent or not a UUID. */
+    public static String parseRouteCallId(String header) {
+        if (header == null || header.length() != 36) {
+            return null;
+        }
+        try {
+            return java.util.UUID.fromString(header).toString();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

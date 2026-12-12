@@ -574,6 +574,46 @@ the v3 paths, and only when the node declares `DIRECT_PROTOCOL_V3`:
 - `DIRECT_PROTOCOL_V3` says nothing about tool or format support and does not imply `DIRECT_PROTOCOL_V2`; declare each one you serve.
   A node serving v3 should apply `ToolCallingGuard` on v1 / v2 as well.
 
+### DIRECT route cancel (since `0.1.12`)
+
+Over DIRECT, Console gives up on a Router call on its Router Timeout, its request deadline, or when its own request thread is
+interrupted (the client went away). Closing that HTTP connection does not reach a Servlet Router's handler, so a Router can
+take part in an explicit cancel contract by declaring `DIRECT_ROUTE_CANCEL`:
+
+```yaml
+infra:
+  node:
+    capabilities:
+      - DIRECT_ROUTE_CANCEL
+```
+
+- Console sends `X-Infra-Route-Call-Id: <uuid>` on `/api/v1/route` and `/api/v2/route` - a new UUID for every Router call
+  (a re-route of the same inference request is a new call), never the inference request id. The request body is unchanged.
+- When it gives up on that call it sends, at most once and without waiting for the answer (2 s limit),
+  `POST /api/v1/route/cancel` with the same header and the node API key. Console sends neither the header nor the cancel to a
+  Router that does not report the capability (`0.1.11` and older, or any Router that does not declare it).
+- The SDK serves both sides, so the Router needs no code: a Servlet filter tracks the call while the Router's handler runs on the
+  request thread, and the cancel endpoint interrupts exactly that thread. The application's route handler must be a plain
+  synchronous Spring MVC handler. A reactive (WebFlux) application declaring the capability fails startup.
+- The cancel endpoint is under `/api` and needs the API key like every other path (`401` without it); it cannot be listed in
+  `public-paths`. A missing or malformed call id is `400`. Otherwise it answers `200` with `DirectRouteCancelResponse`:
+
+| `status` | Meaning |
+|---|---|
+| `CANCEL_REQUESTED` | The call was running; its handler thread was interrupted (once - a repeated cancel answers this again). |
+| `NOT_RUNNING` | No handler is running for the call (finished, unknown, or not started yet). A later arrival of the same call is refused with `409` before its handler runs. |
+| `NOT_RUNNING_UNRECORDED` | As `NOT_RUNNING`, but the tombstone table is full: a later arrival is not refused. |
+
+- Tombstones (cancels that found no running call) expire after 5 minutes and are capped at 8192 entries per Router process; nothing
+  is shared between Router instances or kept across restarts. Running calls are bounded by the server's request threads.
+- The interrupt is decided under the same lock as the call's end, and the filter clears a leftover interrupt when the handler
+  returns, so a pooled thread is never interrupted on behalf of an earlier call.
+- **A cancel is a signal, not a stop.** `CANCEL_REQUESTED` says the handler thread was interrupted. Whether the handler stops depends on
+  what it is blocked in, and whether the AI runtime it called stops generating is up to that runtime - an HTTP client giving up does
+  not necessarily stop the remote model. Never use `Thread.stop` or kill a runtime to force it.
+- The header is ignored by a Router without the capability, and a request without it (an older Console) is served untracked, exactly
+  as before. OUTBOUND keeps its own `CANCEL` message; this contract is DIRECT only and means nothing on a Worker.
+
 ### Serving streams
 
 Register a `NodeStreamRequestHandler` bean to serve `STREAM_REQUEST`. It returns a
@@ -800,18 +840,29 @@ Publish to Maven Local:
 ./gradlew publishToMavenLocal
 ```
 
-Use the local publication from another Gradle project:
+Use the local publication from another Gradle project without changing that project's
+repositories: build it with an init script (kept outside the project) that lets only
+`inframesh-node` come from `~/.m2`. Everything else still resolves from Maven Central, and the
+project's own build keeps using the released artifact:
 
 ```gradle
-repositories {
-    mavenLocal()
-    mavenCentral()
-}
-
-dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.11'
+// local-sdk.gradle
+allprojects {
+    repositories {
+        exclusiveContent {
+            forRepository { mavenLocal() }
+            filter { includeModule('io.github.inframeshai', 'inframesh-node') }
+        }
+    }
 }
 ```
+
+```bash
+./gradlew -I /path/to/local-sdk.gradle build
+```
+
+Do not add a plain `mavenLocal()` to a project's repositories: any artifact in `~/.m2` with the
+same coordinates would then be used instead of the one on Maven Central.
 
 ## Requirements
 

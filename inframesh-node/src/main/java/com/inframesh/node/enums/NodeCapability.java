@@ -90,7 +90,18 @@ public enum NodeCapability {
      * node replaced by an older one at the same endpoint refuses it (404) instead of running a forced tool choice as {@code AUTO}.
      * It does not imply {@link #DIRECT_PROTOCOL_V2} or any tool / format capability, and is not used over OUTBOUND.
      */
-    DIRECT_PROTOCOL_V3;
+    DIRECT_PROTOCOL_V3,
+
+    /**
+     * DIRECT Router (since {@code 0.1.12}): takes part in the DIRECT route cancel contract
+     * ({@link com.inframesh.node.controller.NodeEndpoints#ROUTE_CANCEL}). Declaring it makes the SDK track each route call carrying
+     * {@link com.inframesh.node.controller.NodeEndpoints#ROUTE_CALL_ID_HEADER} and serve the cancel endpoint, which interrupts the
+     * thread running that call. Console sends the header and the cancel only to a Router reporting it. Declare it only when the
+     * Router's route handler is a synchronous Servlet handler (it runs on the request thread); a reactive application declaring it
+     * fails startup. It promises a signal to the handler, not that the handler or its runtime stops. Not used over OUTBOUND (that
+     * has its own CANCEL) and means nothing on a Worker.
+     */
+    DIRECT_ROUTE_CANCEL;
 
     /**
      * Reads reported capability names: unknown names (from a newer node) and nulls are dropped, never an error,

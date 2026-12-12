@@ -39,7 +39,7 @@ public final class NodeApiKeyPolicy {
     private static final Logger log = LoggerFactory.getLogger(NodeApiKeyPolicy.class);
 
     private static final List<String> SDK_PATHS = List.of(NodeEndpoints.HEALTH, NodeEndpoints.INVOKE, NodeEndpoints.STREAM,
-            NodeEndpoints.ROUTE, NodeEndpoints.INVOKE_V2, NodeEndpoints.STREAM_V2, NodeEndpoints.ROUTE_V2,
+            NodeEndpoints.ROUTE, NodeEndpoints.ROUTE_CANCEL, NodeEndpoints.INVOKE_V2, NodeEndpoints.STREAM_V2, NodeEndpoints.ROUTE_V2,
             NodeEndpoints.INVOKE_V3, NodeEndpoints.STREAM_V3);
 
     private final byte[] expectedKey;
