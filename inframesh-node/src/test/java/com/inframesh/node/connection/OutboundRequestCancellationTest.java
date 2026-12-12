@@ -51,7 +51,10 @@ class OutboundRequestCancellationTest {
     @AfterEach
     void tearDown() throws Exception {
         if (connection != null) {
+            // stop() only shuts down a connection opened through start() (SmartLifecycle); most tests open it with
+            // connect(), so without disconnect() it kept reconnecting to the closed server for the rest of the test run.
             connection.stop();
+            connection.disconnect();
         }
         if (server != null) {
             server.close();
