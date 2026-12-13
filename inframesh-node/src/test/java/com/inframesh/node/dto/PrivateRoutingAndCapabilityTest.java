@@ -159,12 +159,12 @@ class PrivateRoutingAndCapabilityTest {
 
     @Test
     void workerRequestCarriesPrivateDataThroughFromRouting() {
-        WorkerRequest request = new WorkerRequest(
+        WorkerRequest request = new WorkerRequest(null,
                 List.of(ChatMessage.user("hi")),
                 new ChatOptions(0.5, 100, 1.0),
                 List.of(),
                 null,
-                true
+                true, null, null, null
         );
 
         String json = mapper.writeValueAsString(request);

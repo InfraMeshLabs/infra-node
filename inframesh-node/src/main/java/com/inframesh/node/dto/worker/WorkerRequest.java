@@ -65,10 +65,6 @@ public record WorkerRequest(
         this(null, messages, options, List.of(), null, null);
     }
 
-    public WorkerRequest(List<ChatMessage> messages, ChatOptions options, List<ToolDefinition> tools, ToolChoice toolChoice, Boolean privateData) {
-        this(null, messages, options, tools, toolChoice, privateData);
-    }
-
     public boolean isPrivateData() {
         return Boolean.TRUE.equals(privateData);
     }
