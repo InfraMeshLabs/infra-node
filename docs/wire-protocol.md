@@ -1,0 +1,430 @@
+# InfraMesh Node Wire Protocol
+
+**Status: DRAFT** (2026-12-13). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. It is **not frozen**: the SDK 1.0 contract is frozen at the release-candidate stage, and anything here may still change before then.
+
+Each rule carries one of these labels:
+
+| Label | Meaning |
+|---|---|
+| **[CURRENT]** | What the Console and the Java SDK `0.1.14` actually do today (checked against the code). |
+| **[PLANNED 1.0]** | A change that is designed and expected before SDK 1.0. Not implemented yet - do not rely on it. |
+| **[1.x CANDIDATE]** | A possible compatible extension after 1.0. Not designed in detail, not implemented. |
+
+Anything not described here is not part of the protocol. In particular: there is **no Router streaming**, no protocol version negotiation, and no field or message reserved for future features beyond the unused enum values listed in [Message types](#43-message-types).
+
+The key words MUST, MUST NOT, SHOULD and MAY are used in their usual sense.
+
+---
+
+## 1. Roles and connection modes
+
+| Role | What it does |
+|---|---|
+| **Console** | Authenticates clients, chooses a Worker (itself, or by asking a Router), sends the inference request, owns capacity, session affinity and request logs. |
+| **Worker** | Runs inference. Receives a `WorkerRequest`, returns a `ChatResponse` or a stream of `ChatStreamResponse`. |
+| **Router** | Only chooses a Worker. Receives a `RoutingRequest` (with the candidate Workers), returns a `RoutingResponse`. Never streams. |
+
+| Mode | Direction | Transport | Node authentication |
+|---|---|---|---|
+| **DIRECT** | Console → Node | HTTP (§3) | `X-Infra-Api-Key` header sent by the Console |
+| **OUTBOUND** | Node → Console (Node dials out, then the Console sends requests over that connection) | WebSocket (§4) | Node id + credential sent by the Node at handshake |
+
+A Node is registered in the Console with one mode. The request and response bodies are the same JSON objects in both modes; only the transport around them differs.
+
+## 2. Versions
+
+There are three separate version numbers. Do not treat one as another.
+
+| Version | Where it appears | What it means |
+|---|---|---|
+| **SDK artifact version** (e.g. `0.1.14`) | Maven coordinate `io.github.inframeshai:inframesh-node` | The Java library release. It is **never sent on the wire**. A non-Java Node has no SDK version. |
+| **Wire protocol version** | The `v1` in `/ws/v1/nodes/connect`, `/api/v1/...` | The overall message format and transport. Only `v1` exists. An incompatible change would need a new path; none is planned. The DIRECT `/api/v2/...` and `/api/v3/...` paths are **feature paths inside wire protocol v1** (§3.3), not new protocol versions. |
+| **Capability revision** (`capabilityRevision` in Health, §6.2) | Health response | The meaning of the `capabilities` list. Currently `2`. |
+
+**[CURRENT]** There is no version negotiation, handshake version field or `CONNECT` exchange. Feature support is decided only from the declared `capabilities` and `capabilityRevision` (§6). **[PLANNED 1.0]** This stays the 1.x model: new features are introduced behind new capabilities; there will be no negotiation step.
+
+## 3. DIRECT (HTTP)
+
+### 3.1 Authentication
+
+Every request from the Console carries `X-Infra-Api-Key: <key>`; the key is configured on both sides when the Node is registered. A Node MUST reject a missing or wrong key with `401`. The Java SDK compares in constant time and requires the key on every `/api/**` path, including `GET /api/v1/health` and the versioned inference paths; paths it may serve without the key must be outside `/api`, and an ambiguous path (e.g. encoded separators) is answered with `400`.
+
+All bodies are `application/json` (UTF-8) unless stated.
+
+### 3.2 Endpoints
+
+| Method / path | Role | Implemented by | Request | Response |
+|---|---|---|---|---|
+| `GET /api/v1/health` | Worker, Router | Java SDK (or the Node) | - | `NodeHealthResponse` (§5.7) |
+| `POST /api/v1/invoke` | Worker | the Node | `WorkerRequest` | `ChatResponse` |
+| `POST /api/v1/stream` | Worker | the Node | `WorkerRequest` | stream of `ChatStreamResponse` (§3.4) |
+| `POST /api/v2/invoke`, `/api/v2/stream` | Worker | the Node | `WorkerRequest` with `responseFormat` | as v1 |
+| `POST /api/v3/invoke`, `/api/v3/stream` | Worker | the Node | `WorkerRequest` with tools / tool history | as v1 |
+| `POST /api/v1/route` | Router | the Node | `RoutingRequest` | `RoutingResponse` |
+| `POST /api/v2/route` | Router | the Node | `RoutingRequest` with `responseFormat` | `RoutingResponse` |
+| `POST /api/v1/route/cancel` | Router | Java SDK (Servlet apps) | header `X-Infra-Route-Call-Id`, no body | `{"status": "CANCEL_REQUESTED" \| "NOT_RUNNING" \| "NOT_RUNNING_UNRECORDED"}` |
+
+### 3.3 Which path the Console calls (v1 / v2 / v3)
+
+**[CURRENT]** The Console picks one path per request and never falls back to another:
+
+| Path | Console uses it when | Node must declare |
+|---|---|---|
+| Worker v3 | the Node reports `capabilityRevision: 2` **and** the request offers tools or carries tool history (a `TOOL` message or assistant `toolCalls`) - also when a `responseFormat` is present | `DIRECT_PROTOCOL_V3` |
+| Worker v2 | otherwise, `responseFormat.type` is not `TEXT` | `DIRECT_PROTOCOL_V2` |
+| Worker v1 | everything else | - |
+| Router v2 | `responseFormat` is present (only sent to Routers that declare `ROUTING_RESPONSE_SCHEMA_SENSITIVITY`) | - |
+| Router v1 | everything else | - |
+
+`DIRECT_PROTOCOL_V3` does not imply `DIRECT_PROTOCOL_V2`. If a Node has not declared the capability for the needed path, the Console refuses the request itself (`422`, e.g. `STRUCTURED_OUTPUT_NO_WORKER`, `TOOL_CALLING_NO_WORKER`) and does not call the Node. If a declared v2 / v3 path answers `404` or `405`, the Console treats it as "not served", refuses with `422` and does **not** retry on v1. A Node that serves v2 / v3 MUST NOT answer those statuses for them. **[PLANNED 1.0]** All three paths stay (no removal).
+
+### 3.4 DIRECT streaming
+
+**[CURRENT]**, defined:
+- Request body `WorkerRequest`; each element is one `ChatStreamResponse` JSON object (§5.3).
+- The stream ends when the HTTP response ends. There is **no in-band end marker and no in-band error object**. A failure before the stream starts is a non-2xx status; a failure after it started is an aborted response (the Console reports `WORKER_CONNECTION_FAILED`) or an undecodable element (`WORKER_RESPONSE_ERROR`).
+- A Worker that reports a model error inside the content uses `finishReason: "ERROR"` on a chunk.
+- Idle limit: the Console allows at most `stream-idle-timeout` (default 60 s) before the first chunk and between chunks, then cancels (`WORKER_REQUEST_TIMEOUT`). There is no total stream duration limit.
+- Cancellation: the Console closes the HTTP request. There is no DIRECT stream cancel endpoint.
+
+**[CURRENT]**, not pinned down: the framing / `Content-Type`. The Console sends no explicit `Accept` header and decodes the response with Spring's codecs, which accept a JSON array (`application/json`), newline-delimited JSON (`application/x-ndjson`) and Server-Sent Events (`text/event-stream`, one JSON object per `data:` event). InfraMesh's own tests cover SSE; the other two rely on the framework. The Java example Workers do not set a type and leave it to Spring content negotiation. **[PLANNED 1.0]** The accepted framing will be stated explicitly in this document (the set is still to be decided; no new format will be invented).
+
+### 3.5 DIRECT invoke and errors
+
+**[CURRENT]**
+- Success: `200` with the response object. The Console waits at most `request-timeout` (default 60 s) or the request's remaining deadline, whichever is shorter.
+- The Console does **not read error bodies from Workers**; it maps by status: `401`/`403` → `WORKER_AUTHENTICATION_FAILED`, any other non-2xx → `WORKER_RESPONSE_ERROR`; connection failures → `WORKER_CONNECTION_FAILED`. A Node SHOULD still return a `NodeError` body (§5.9) - the Java examples return `400` + `{"code":"MALFORMED_PAYLOAD",...}` for unreadable requests.
+- **Routers**: a `422` with a JSON body is read for `code` and `message`. The codes `PRIVATE_DATA_NO_LOCAL_WORKER`, `SENSITIVE_DATA_NO_LOCAL_WORKER`, `INTERNAL_ONLY_NO_LOCAL_WORKER` and `SENSITIVITY_UNVERIFIED_NO_LOCAL_WORKER` are passed to the client as refusals; anything else becomes a Router error. Router timeout: the Router's configured `requestTimeoutMillis` (default 30 s), capped by the request deadline.
+- **Router cancel**: only for Routers that declare `DIRECT_ROUTE_CANCEL`. The Console then sends a fresh UUID in `X-Infra-Route-Call-Id` with every route call; if the call times out or the client goes away, it sends one `POST /api/v1/route/cancel` with the same header (2 s limit, result not awaited). A Node answers `400` for a missing / invalid header. The Java SDK answers `409` to a route call whose id is already running or already cancelled.
+
+## 4. OUTBOUND (WebSocket)
+
+### 4.1 Registration (once)
+
+`POST {console}/api/v1/nodes/register` with `NodeRegistrationRequest` (§5.10) → `200` `NodeRegistrationResponse` (`Cache-Control: no-store`). Errors: `400` (missing / too long `name`, missing `nodeType`, `REGISTRATION_NODE_TYPE_MISMATCH`), `401 REGISTRATION_TOKEN_INVALID`, `429` (rate limited). The registration token is single-purpose and issued by an operator in the Console. Store `nodeId` and `credential`; reconnecting never registers again. The Java SDK does not call this endpoint - an operator or the Node's own tooling does.
+
+### 4.2 Connection
+
+`GET {console}/ws/v1/nodes/connect` (`ws://` / `wss://`, the Console's base URL with its path dropped by the Java SDK), with headers:
+
+```
+X-Infra-Node-Id: 00000000-0000-4000-8000-000000000001
+X-Infra-Node-Credential: example-credential-not-real
+```
+
+The credential is never sent in a query parameter or inside messages. Handshake results: `101` connected; `401` unknown node, wrong / revoked / expired credential, or the Node is not registered as OUTBOUND; `429` + `Retry-After` (rate limited); `503` (this Console is not the active instance, or its rate-limit store is unavailable).
+
+One connection per Node: a new connection for the same Node **replaces** the previous one (the Console closes the old one with `4000`, and requests still waiting on the old connection fail).
+
+### 4.3 Message types
+
+Every message, in both directions, is one WebSocket **text** message holding one JSON `NodeEnvelope` (§4.4). Binary messages are not used.
+
+| `type` | Direction | `requestId` | `payload` | Notes |
+|---|---|---|---|---|
+| `HEARTBEAT` | Node → Console | `null` | `{}` | Liveness (§4.6) |
+| `HEALTH` | Node → Console | `null` | `NodeHealthResponse` | Status, runtime and capabilities (§4.6, §6) |
+| `HEALTH_ACK` | Console → Node | `null` | `null` | HEALTH accepted |
+| `REQUEST` | Console → Node | set | `WorkerRequest` (Worker) / `RoutingRequest` (Router) | Non-streaming |
+| `RESPONSE` | Node → Console | same as REQUEST | `ChatResponse` / `RoutingResponse` | Ends the request |
+| `ERROR` | Node → Console | same as REQUEST | `NodeError` | Ends the request |
+| `ERROR` | Console → Node | `null` | `{"message": ...}` | HEALTH rejected (see §4.9) |
+| `STREAM_REQUEST` | Console → Node | set | `WorkerRequest` | Workers only |
+| `STREAM_CHUNK` | Node → Console | same | `{"sequence": n, "data": ChatStreamResponse}` | `sequence` starts at 0 and increases by 1 |
+| `STREAM_COMPLETE` | Node → Console | same | `{"chunkCount": n}` | `n` = number of chunks sent; ends the stream |
+| `STREAM_ERROR` | Node → Console | same | `NodeError` | Ends the stream |
+| `CANCEL` | Console → Node | the request to stop | `null` | §4.7 |
+| `CONNECT`, `CONNECT_ACK`, `HEARTBEAT_ACK` | - | - | - | **Defined in the Java enum but never sent by anyone.** Treat as reserved; do not send them. |
+
+There is no Router streaming: a Router only ever receives `REQUEST`.
+
+### 4.4 Envelope
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `messageId` | string (UUID) | yes (sender generates) | Identifies this message, for tracing only. Receivers do not use it. |
+| `type` | string (§4.3) | **yes** | Message type. |
+| `nodeId` | string (UUID) | **yes** | The Node's id - the sender's own id when the Node sends, the target Node's id when the Console sends. The Console **drops** any message whose `nodeId` is missing or differs from the id authenticated at the handshake. |
+| `timestamp` | string (ISO-8601 UTC instant) | yes (informational) | Send time. Not used for any decision. |
+| `requestId` | string or `null` | for request-scoped types | Correlates REQUEST / STREAM_REQUEST with their replies and with CANCEL. Chosen by the Console (a UUID); a Node MUST echo it unchanged. |
+| `payload` | object or `null` | per type (§4.3) | Message body. |
+
+The Java implementations write every field, including `null` ones.
+
+Example (Console → Worker):
+
+```json
+{"messageId":"11111111-1111-4111-8111-111111111111","type":"REQUEST","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-13T09:00:00.123Z","requestId":"22222222-2222-4222-8222-222222222222","payload":{"sessionId":null,"messages":[{"role":"USER","content":"Hello","toolCalls":[],"toolCallId":null}],"options":null,"tools":[],"toolChoice":null,"privateData":false,"teamUuid":null,"memberUuid":null,"responseFormat":null}}
+```
+
+Replies (Worker → Console):
+
+```json
+{"messageId":"33333333-3333-4333-8333-333333333333","type":"RESPONSE","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-13T09:00:00.123Z","requestId":"22222222-2222-4222-8222-222222222222","payload":{"message":"Hi","toolCalls":[],"finishReason":null,"usage":null}}
+{"messageId":"44444444-4444-4444-8444-444444444444","type":"ERROR","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-13T09:00:00.123Z","requestId":"22222222-2222-4222-8222-222222222222","payload":{"code":"REQUEST_FAILED","message":"model not loaded"}}
+```
+
+Streaming (Worker → Console):
+
+```json
+{"messageId":"55555555-5555-4555-8555-555555555555","type":"STREAM_CHUNK","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-13T09:00:00.123Z","requestId":"66666666-6666-4666-8666-666666666666","payload":{"sequence":0,"data":{"content":"Hel","toolCallDeltas":[],"finishReason":null,"usage":null}}}
+{"messageId":"77777777-7777-4777-8777-777777777777","type":"STREAM_COMPLETE","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-13T09:00:00.123Z","requestId":"66666666-6666-4666-8666-666666666666","payload":{"chunkCount":2}}
+```
+
+Heartbeat and cancel:
+
+```json
+{"messageId":"99999999-9999-4999-8999-999999999999","type":"HEARTBEAT","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-13T09:00:00.123Z","requestId":null,"payload":{}}
+{"messageId":"88888888-8888-4888-8888-888888888888","type":"CANCEL","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-13T09:00:00.123Z","requestId":"22222222-2222-4222-8222-222222222222","payload":null}
+```
+
+### 4.5 Request lifecycle
+
+- **Non-streaming**: Console sends `REQUEST`; the Node answers with exactly one `RESPONSE` or `ERROR` carrying the same `requestId`. The Console waits at most `request-timeout` (default 60 s) or the request deadline; on expiry it answers its client (`WORKER_REQUEST_TIMEOUT` or a deadline error), sends `CANCEL` once, and ignores a late reply.
+- **Streaming (Workers)**: Console sends `STREAM_REQUEST`; the Node sends `STREAM_CHUNK` messages with `sequence` 0, 1, 2, … and ends with exactly one `STREAM_COMPLETE` (with `chunkCount` equal to the number of chunks) or `STREAM_ERROR`. The Console rejects the stream (error + `CANCEL`) if a `sequence` is skipped, repeated or out of order, or `chunkCount` does not match. The idle limit is as in DIRECT (§3.4).
+- A Node SHOULD ignore a duplicate `REQUEST` / `STREAM_REQUEST` for a `requestId` that is already running (the Java SDK logs and ignores it).
+- Replies for an unknown or already-finished `requestId` are ignored by the Console.
+
+### 4.6 Liveness and health
+
+| Signal | Who | Java SDK default | Console rule |
+|---|---|---|---|
+| `HEARTBEAT` message | Node | every 10 s | Connection closed with `4001` if no `HEARTBEAT` **message** arrives for `heartbeat-timeout` (default 30 s). WebSocket ping / pong frames do **not** count. |
+| `HEALTH` message | Node | at connect, then every 30 s | Runtime shown offline (connection kept) if no accepted HEALTH for `health-timeout` (default 90 s). Capabilities are empty until the first accepted HEALTH on a connection, so format / tool requests are refused until then. |
+
+The Java SDK also sends WebSocket pings and reconnects if it receives nothing at all for 30 s.
+
+### 4.7 CANCEL
+
+**[CURRENT]** The Console sends `CANCEL` (once) when it stops waiting: timeout, deadline, client cancellation of a stream, or a broken stream sequence. A Node SHOULD stop the work. `CANCEL` is idempotent and a `CANCEL` for an unknown or finished `requestId` MUST be ignored. Replies after `CANCEL`:
+- non-streaming: the Java SDK answers `ERROR` with code `CANCELLED` once the handler has actually stopped; the Console uses that only to know the Worker finished;
+- streaming: the Java SDK sends nothing further.
+
+### 4.8 Closing and reconnecting
+
+| Close code | Sent by | Meaning |
+|---|---|---|
+| `1000` / `1001` | either | Normal close / going away |
+| `1009` | Console | A message from the Node exceeded the Console's receive limit (§4.10) |
+| `1011` | Console | Unexpected server error while handling a message |
+| `4000` | Console | Replaced by a newer connection of the same Node |
+| `4001` | Console | Heartbeat timeout |
+| `4002` | Console | Credential revoked |
+| `4003` | Console | Credential expired |
+| `4004` | Console | This Console is not (or no longer) the active instance - reconnect, a load balancer may route to the active one |
+
+When a connection closes, every request still waiting on it fails on the Console (`WORKER_CONNECTION_FAILED`); streams are not retried. The Console keeps the Worker's capacity for a non-streaming request whose reply never arrived until the Worker reports the end (a late `RESPONSE` / `ERROR`) or a grace period expires (Console-internal policy, default 300 s).
+
+**[CURRENT]** The Java SDK reconnects after any close, with random backoff between 1 s and min(1 s × 2ⁿ, 30 s), resetting after a successful connect. It does not distinguish close codes (it also retries after `401` / `4002` / `4003`). **[1.x CANDIDATE]** Stopping or slowing retries for credential failures.
+
+### 4.9 Errors sent by the Console
+
+**[CURRENT]** The Console answers a rejected `HEALTH` (unreadable payload, unknown Node, or an internal failure applying it) with `ERROR`, `requestId: null` and payload `{"message": "..."}` **without a `code`**. The Java SDK only logs it at debug level. **[PLANNED 1.0]** The payload will be a full `NodeError` with a `code`; Nodes MUST already accept a missing `code`.
+
+### 4.10 Message size
+
+**[CURRENT]**
+- The Console accepts messages from a Node up to **16 MiB** each by default, counted as the **UTF-8 byte length of the whole JSON message** (all WebSocket fragments together). Fragmented (partial) messages are supported. The limit is a Console setting (`inframesh.node.outbound.max-text-message-size`, environment `NODE_OUTBOUND_MAX_TEXT_MESSAGE_SIZE`), so a given Console may use a different value. A larger message makes the Console close the connection with `1009`; requests on it fail as in §4.8.
+- This is a limit of the Console's receiver, **not a protocol-wide limit**: the Java SDK sends and receives without a size limit, and the Console sends requests to Nodes without a size limit (the Console's own inference API accepts request bodies up to 10 MB by default).
+- Before Console versions with this change, the effective Console limit was 8,192 characters (a servlet-container default) and larger replies broke the connection.
+
+## 5. Common data format
+
+### 5.1 Encoding rules
+
+- JSON, UTF-8. Field names are exactly as listed (camelCase). The Java implementations always write every field, including `null` ones; a receiver MUST NOT require that.
+- Enum values are their upper-case names as strings (e.g. `"USER"`). Numbers are never accepted for enums.
+- UUIDs are canonical strings. Instants are ISO-8601 UTC strings. Decimal metrics are JSON numbers.
+- **[CURRENT] Receivers ignore unknown fields** (both Java implementations; the Python example uses `extra="ignore"`). A Node MUST do the same.
+- A missing field is read as `null`. Lists that are `null` or missing are read as empty lists where noted below.
+- **Booleans `privateData` (in `WorkerRequest` and `RoutingHints`) and `strict` (in `JsonSchema`)**: `null`, missing and `false` all mean `false`. The Java implementations write `false` when the value is unset.
+- The only fields that MUST be present as numbers are `sequence` and `chunkCount` (§4.3); both are non-negative integers.
+
+### 5.2 Messages and tools
+
+`ChatMessage`
+
+| Field | Type | Notes |
+|---|---|---|
+| `role` | `SYSTEM` \| `USER` \| `ASSISTANT` \| `TOOL` | required |
+| `content` | string \| null | text; `null` for an assistant turn that only calls tools |
+| `toolCalls` | `ToolCall[]` | assistant tool calls; `[]` when none |
+| `toolCallId` | string \| null | on a `TOOL` message: the call it answers |
+
+`ToolCall` = `{"id": string, "name": string, "arguments": <any JSON value>}`. `ToolDefinition` = `{"name": string, "description": string|null, "parameters": <JSON Schema object>}`. `ToolChoice` = `{"mode": "AUTO"|"NONE"|"REQUIRED"|"TOOL", "toolName": string|null}` (`toolName` only with `TOOL`). `ChatOptions` = `{"temperature": number|null, "maxTokens": integer|null, "topP": number|null}`. `Usage` = `{"promptTokens", "completionTokens", "totalTokens"}` (integers or `null`).
+
+```json
+{"role":"ASSISTANT","content":null,"toolCalls":[{"id":"call_1","name":"get_weather","arguments":{"city":"Seoul"}}],"toolCallId":null}
+{"role":"TOOL","content":"{\"temp\":3}","toolCalls":[],"toolCallId":"call_1"}
+```
+
+### 5.3 Worker request and responses
+
+`WorkerRequest`
+
+| Field | Type | Notes |
+|---|---|---|
+| `sessionId` | string \| null | Conversation id chosen by the Console. Session affinity is the Console's job, not the Node's. |
+| `messages` | `ChatMessage[]` | the conversation |
+| `options` | `ChatOptions` \| null | |
+| `tools` | `ToolDefinition[]` | `[]` when none |
+| `toolChoice` | `ToolChoice` \| null | `null` = automatic |
+| `privateData` | boolean | see §5.1; `true` = the request must stay on local execution |
+| `teamUuid`, `memberUuid` | string (UUID) \| null | Who the request is for, taken from the client's authentication by the Console. **Not credentials** - never use them to authenticate or authorize anything. |
+| `responseFormat` | `ResponseFormat` \| null | §5.4 |
+
+There is no "stream" flag: streaming is chosen by the path (DIRECT) or message type (OUTBOUND).
+
+`ChatResponse` = `{"message": string|null, "toolCalls": ToolCall[], "finishReason": FinishReason|null, "usage": Usage|null}`.
+`ChatStreamResponse` = `{"content": string|null, "toolCallDeltas": ToolCallDelta[], "finishReason": FinishReason|null, "usage": Usage|null}`; `ToolCallDelta` = `{"index": integer, "id": string|null, "name": string|null, "argumentsDelta": string|null}` (argument text fragments to concatenate per `index`).
+`FinishReason`: `STOP`, `TOOL_CALLS`, `LENGTH`, `CONTENT_FILTER`, `ERROR` (`ERROR` = the Worker reports that the model run failed).
+
+```json
+{"sessionId":"sess-1","messages":[{"role":"USER","content":"Weather?","toolCalls":[],"toolCallId":null}],"options":{"temperature":0.2,"maxTokens":256,"topP":null},"tools":[{"name":"get_weather","description":"Get weather","parameters":{"type":"object"}}],"toolChoice":{"mode":"AUTO","toolName":null},"privateData":false,"teamUuid":"00000000-0000-4000-8000-0000000000aa","memberUuid":"00000000-0000-4000-8000-0000000000bb","responseFormat":null}
+{"message":"Hi there","toolCalls":[],"finishReason":"STOP","usage":{"promptTokens":10,"completionTokens":3,"totalTokens":13}}
+{"content":null,"toolCallDeltas":[{"index":0,"id":"call_1","name":"get_weather","argumentsDelta":"{\"city\":"}],"finishReason":null,"usage":null}
+```
+
+### 5.4 Structured output
+
+`ResponseFormat` = `{"type": "TEXT"|"JSON_OBJECT"|"JSON_SCHEMA", "jsonSchema": JsonSchema|null}`; `JsonSchema` = `{"name": string, "description": string|null, "schema": <JSON Schema>, "strict": boolean}` (required with `JSON_SCHEMA`).
+
+```json
+{"type":"JSON_SCHEMA","jsonSchema":{"name":"answer","description":null,"schema":{"type":"object","properties":{"answer":{"type":"string"}}},"strict":true}}
+```
+
+A Worker MUST refuse a format it cannot honour rather than ignore it (DIRECT: an error status; OUTBOUND: `ERROR` with `UNSUPPORTED_RESPONSE_FORMAT`). The Console only sends a format to Workers that declared the matching capability (§6.1).
+
+### 5.5 Routing request
+
+`RoutingRequest` = `{sessionId, messages, options, routing: RoutingHints|null, tools, toolChoice, workers: WorkerCandidate[], teamUuid, memberUuid, dataRoutingPolicy, responseFormat}` - the first fields have the same meaning as in `WorkerRequest`.
+
+| Field | Notes |
+|---|---|
+| `routing` | `RoutingHints` = `{preferredModel, requiredProvider, requiredCapabilities: string[], gpuRequired, minimumVramBytes, privateData}`. **[CURRENT]** The Console fills `preferredModel`, `requiredProvider` and `privateData`; the others are always `null` / `[]`. |
+| `workers` | The candidates the Router may choose from (§5.6). Only these. |
+| `dataRoutingPolicy` | `AUTO` \| `INTERNAL_ONLY` \| `EXTERNAL_ALLOWED` (team setting; missing = `AUTO`). A Router MUST NOT pick a Worker the policy forbids; it refuses instead (§3.5). |
+| `responseFormat` | Only sent to Routers that declare `ROUTING_RESPONSE_SCHEMA_SENSITIVITY`; otherwise `null`. |
+
+`RoutingResponse` = `{"workerId": integer}`. The Console checks the answer: `null` / missing `workerId` → Router error; a `workerId` not in `workers`, or a non-local Worker for a `privateData` request → the request fails (`WORKER_NOT_AVAILABLE`). The Console then sends the request to that Worker itself; there is no fallback to another Router or strategy.
+
+### 5.6 WorkerCandidate
+
+All fields except `workerId` MAY be `null`. A Router MUST NOT treat a missing metric as `0` or as "idle".
+
+| Field | Type | Meaning |
+|---|---|---|
+| `workerId` | integer | The id to return in `RoutingResponse`. |
+| `nodeId` | string (UUID) \| null | The Worker's Node id. |
+| `name`, `description` | string \| null | |
+| `models` | `ModelInfo[]` | `{provider, modelName, executionLocation: "LOCAL"|"EXTERNAL"|null}`. A `null` location is unknown and MUST be treated as not local (unsafe for private data). |
+| `provider`, `framework`, `frameworkVersion` | string \| null | |
+| `currentRequestCount` | integer \| null | Requests the Console has assigned to the Worker and not finished, read from the Console's capacity store at routing time. `0` is a real observed value; `null` = could not be read. |
+| `queueSize` | integer \| null | **Not supported - always `null`.** |
+| `averageLatency` | number \| null | Milliseconds. Mean time from the Console calling the Worker to the full response, over successful **non-streaming** requests in the last ~60 s (50-60 s window). The same value is sent for streaming requests. `null` = no such request in the window. |
+| `throughput` | number \| null | Successful requests (non-streaming and streaming) per second over the same window. Not tokens per second. `null` = no request ended in the window, or the Console has observed the Worker for less than the window. |
+| `errorCount` | integer \| null | Failures caused by the Worker in the window (connection / response error, Worker timeout, a Worker-reported error). Not a lifetime total; client cancellations, deadline overruns, capacity rejections and Router errors are not counted. `null` = no request ended in the window. |
+| `cpu`, `memory`, `gpu`, `vram` | string \| null | Descriptions from the Worker's last health report. |
+| `cpuUsage`, `memoryUsage`, `gpuUsage`, `vramUsage` | number \| null | Percent, from the last health report. |
+
+There is no capability or concurrency field. The metrics are observations by one Console, not guarantees.
+
+```json
+{"workerId":7,"name":"worker-a","description":null,"models":[{"provider":"ollama","modelName":"llama3","executionLocation":"LOCAL"}],"provider":"ollama","framework":"ollama","frameworkVersion":"0.5.0","currentRequestCount":0,"queueSize":null,"averageLatency":812.5,"throughput":0.4,"errorCount":0,"cpu":null,"cpuUsage":null,"memory":null,"memoryUsage":null,"gpu":null,"gpuUsage":null,"vram":null,"vramUsage":null,"nodeId":"00000000-0000-4000-8000-000000000001"}
+```
+
+### 5.7 Health
+
+`NodeHealthResponse`
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `UP` \| `DOWN` | required; a health report without it is rejected |
+| `system` | object \| null | `{cpu: {name, usage}, memory: {total, used, available}, gpus: [{index, name, usage, totalMemory, usedMemory, availableMemory}]}` (bytes / percent) |
+| `runtime` | object \| null | `{activeRequests: integer|null}` - inference calls running on the Node now (not a queue). Informational. |
+| `capabilities` | string[] \| null | §6.1 |
+| `capabilityRevision` | integer \| null | §6.2 |
+
+```json
+{"status":"UP","system":null,"runtime":{"activeRequests":1},"capabilities":["TOOL_CALLING","DIRECT_PROTOCOL_V3"],"capabilityRevision":2}
+```
+
+### 5.8 Registration
+
+```json
+{"registrationToken":"example-registration-token","name":"worker-a","nodeType":"WORKER"}
+{"nodeId":"00000000-0000-4000-8000-000000000001","credential":"example-credential-not-real"}
+```
+
+`nodeType` is `WORKER` or `ROUTER` and must match the token.
+
+### 5.9 NodeError
+
+`{"code": string, "message": string|null}`. `code` is an open string set; receivers MUST handle codes they do not know as a generic failure.
+
+| Code | Used when |
+|---|---|
+| `MALFORMED_PAYLOAD` | The request could not be read (including an unknown enum value in it). |
+| `UNSUPPORTED_REQUEST` | The Node has no handler for this request type. |
+| `REQUEST_FAILED` | Any other failure. |
+| `CANCELLED` | The request was cancelled (§4.7). |
+| `UNSUPPORTED_RESPONSE_FORMAT`, `UNSUPPORTED_TOOL_CALLING`, `UNSUPPORTED_TOOL_CHOICE` | The Node refused a format / tool feature it does not support. |
+| Router refusal codes (§3.5) | A Router refuses to choose (OUTBOUND: `ERROR`; DIRECT: `422`). |
+
+**[CURRENT]** The Console maps only the Router refusal codes to specific client errors; every other code becomes `WORKER_RESPONSE_ERROR` (or a Router error). For streams the Console currently drops the code. **[PLANNED 1.0]** The Console keeps the code for streams too.
+
+## 6. Capabilities
+
+### 6.1 Capability names
+
+Declared in Health `capabilities` (both modes). **Unknown names are ignored by the Console** - a Node MAY declare names from newer versions.
+
+| Name | Meaning |
+|---|---|
+| `STRUCTURED_OUTPUT_JSON_OBJECT`, `STRUCTURED_OUTPUT_JSON_SCHEMA`, `STRUCTURED_OUTPUT_JSON_SCHEMA_STRICT` | Worker honours that `responseFormat` |
+| `STRUCTURED_OUTPUT_WITH_TOOLS` | format and tools in the same request |
+| `TOOL_CALLING`, `TOOL_CHOICE_REQUIRED`, `TOOL_CHOICE_NAMED` | Worker tool support (see §6.2) |
+| `DIRECT_PROTOCOL_V2`, `DIRECT_PROTOCOL_V3` | Worker serves the DIRECT v2 / v3 paths (§3.3) |
+| `ROUTING_RESPONSE_SCHEMA_SENSITIVITY` | Router wants `responseFormat` to judge sensitivity |
+| `DIRECT_ROUTE_CANCEL` | Router serves `/api/v1/route/cancel` (§3.5) |
+
+### 6.2 Capability revision
+
+**[CURRENT]** Revision `2` means: the `capabilities` list is the **complete** statement of the tool features (`TOOL_CALLING`, `TOOL_CHOICE_REQUIRED`, `TOOL_CHOICE_NAMED`) - listed = supported, absent = not supported - and (DIRECT) the Worker may receive tool requests on v3. Any other value, including missing or `null`, is "legacy": the Console assumes `TOOL_CALLING` is supported, assumes `REQUIRED` / named tool choice are not, and never uses v3. Format capabilities mean the same under every revision. The Java SDK `0.1.10`+ reports `2`.
+
+**[PLANNED 1.0]** A higher revision will be defined as a **compatible extension** of revision 2: everything revision 2 means stays true, and a higher revision may only add meaning. A change that would break revision 2's meaning is not a revision bump. Consoles will read a revision above the highest they know as the highest they know (today: `2`); missing, `null`, non-integer and values below `2` stay legacy. A Node SHOULD keep reporting `2` until a newer revision is published here.
+
+## 7. Receiving unexpected values
+
+| Situation | [CURRENT] behaviour |
+|---|---|
+| Unknown JSON field | Ignored (both sides). |
+| Unknown capability name | Ignored by the Console. |
+| Unknown `NodeError.code` | Generic failure. |
+| Unknown envelope `type` | The whole message is dropped by the receiver (Console: logged; SDK: debug log). A request whose reply was dropped waits for its timeout. **Do not send types the peer has not declared support for.** |
+| Missing envelope `type` | Console: unexpected server error and close `1011` (code analysis, not yet tested). **[PLANNED 1.0]** dropped as a malformed message. |
+| Missing / mismatched envelope `nodeId` | Dropped by the Console. |
+| Unknown enum value in a request (Console → Node): `role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `executionLocation` | Java SDK: the request fails with `MALFORMED_PAYLOAD` (DIRECT examples: `400`). |
+| Unknown enum value in a reply (Node → Console): `finishReason` | OUTBOUND: the client request fails with an internal error; DIRECT: `WORKER_RESPONSE_ERROR`. |
+| Unknown `status` in Health | OUTBOUND: the HEALTH is rejected (`ERROR`); DIRECT: the Node is marked unreachable. |
+
+**[PLANNED 1.0]** Unknown values will be handled per meaning instead of failing everywhere: response / status values become "unknown" where that is safe (an unknown `status` counts as not `UP`; an unknown `executionLocation` counts as not local; an unknown `finishReason` is treated as no finish reason), while values that change what a request does (`role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`) stay rejected. Until then, senders MUST NOT send enum values the receiver may not know; new values will be introduced behind capabilities.
+
+## 8. Compatibility rules
+
+For Node implementers, within wire protocol v1:
+
+- Ignore unknown fields; treat missing fields as `null`; accept `null` for every field except `type`, `nodeId`, `sequence` and `chunkCount`.
+- Echo `requestId` exactly; send exactly one terminal reply per request.
+- Declare capabilities honestly and refuse features you have not declared.
+- Do not send reserved message types or values the Console cannot know.
+
+What may change within v1 (1.x, when frozen): new optional fields, new error codes, new capabilities, new message types and enum values that are only used with peers that declared support. What is not allowed within v1: removing or renaming fields, making an optional field required, changing the meaning or unit of a field, an error code or a capability.
+
+**[1.x CANDIDATE]** extensions under consideration (none designed or implemented): a stream flag in `RoutingRequest`; passing the request deadline to Nodes; `queueSize`; stopping Runtime work on cancel; aligning DIRECT error bodies with `NodeError`; reconnect policy by close code.
+
+## 9. Not covered / not verified
+
+- DIRECT stream framing (§3.4) is not pinned down yet.
+- The behaviour marked "code analysis" has not been run.
+- Non-Java Nodes: the only one in the InfraMesh repositories is the Python Laya Router example (DIRECT only, written against an older contract); no non-Java Worker exists. Nothing in this document has been run against a third-party implementation.

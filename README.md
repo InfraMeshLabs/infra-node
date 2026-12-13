@@ -58,6 +58,8 @@ A Router is optional when Console uses a built-in routing strategy.
 
 `infra-node` acts as the common communication contract between InfraMesh components.
 
+The language-neutral wire format (DIRECT HTTP, OUTBOUND WebSocket, message fields, capabilities and compatibility rules) is described in [docs/wire-protocol.md](docs/wire-protocol.md) - a **DRAFT** for implementing a Node without this SDK; it is frozen together with the SDK `1.0` contract.
+
 ```text
 Common Protocol
 ├── Routing Protocol
@@ -911,6 +913,8 @@ guaranteed. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
 The `0.x` release line represents the active development phase of the SDK. Public APIs and protocol contracts may change before `1.0.0`.
 
 Console, Router, and Worker should use compatible `infra-node` versions because the SDK defines their shared communication contracts.
+
+The SDK version is not sent on the wire; feature support is decided by declared capabilities and `capabilityRevision` (see [docs/wire-protocol.md](docs/wire-protocol.md#2-versions)).
 
 ## Related Projects
 
