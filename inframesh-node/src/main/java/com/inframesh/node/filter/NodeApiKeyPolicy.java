@@ -49,13 +49,13 @@ public final class NodeApiKeyPolicy {
         this.expectedKey = properties.apiKey() == null ? null : properties.apiKey().toString().getBytes(StandardCharsets.UTF_8);
         this.publicPaths = properties.publicPaths().stream().map(NodeApiKeyPolicy::parsePublicPath).toList();
         if (expectedKey == null) {
-            log.warn("infra.node.api-key is not set - every inbound HTTP request to this node is rejected with 401.");
+            log.warn("inframesh.node.api-key (or infra.node.api-key) is not set - every inbound HTTP request to this node is rejected with 401.");
         }
     }
 
     private static PathPattern parsePublicPath(String pattern) {
         if (pattern == null || pattern.isBlank() || !pattern.startsWith("/")) {
-            throw new IllegalArgumentException("infra.node.public-paths entries must be absolute path patterns: '" + pattern + "'");
+            throw new IllegalArgumentException("public-paths entries must be absolute path patterns: '" + pattern + "'");
         }
         PathPattern parsed = PathPatternParser.defaultInstance.parse(pattern);
         // The node API is everything under /api - SDK paths, every API version, present or future. A pattern whose first segment
@@ -65,7 +65,7 @@ public final class NodeApiKeyPolicy {
         boolean firstSegmentMatchesApi = firstSegment.startsWith("/**") || firstSegment.startsWith("/{*")
                 || PathPatternParser.defaultInstance.parse(firstSegment).matches(PathContainer.parsePath("/api"));
         if (firstSegmentMatchesApi || SDK_PATHS.stream().anyMatch(path -> parsed.matches(PathContainer.parsePath(path)))) {
-            throw new IllegalArgumentException("infra.node.public-paths must not expose the node API (/api/**): '" + pattern + "'");
+            throw new IllegalArgumentException("public-paths must not expose the node API (/api/**): '" + pattern + "'");
         }
         return parsed;
     }

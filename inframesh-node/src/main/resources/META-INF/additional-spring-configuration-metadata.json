@@ -13,5 +13,22 @@
         }
       ]
     }
+  ],
+  "properties": [
+    {
+      "name": "inframesh.node.api-key",
+      "type": "java.util.UUID",
+      "description": "API key every inbound HTTP request must present in X-Infra-Api-Key; without it every request is rejected with 401. Standard key since 0.1.15 - infra.node.api-key is a compatibility alias (this key wins when both are set)."
+    },
+    {
+      "name": "inframesh.node.capabilities",
+      "type": "java.util.Set<com.inframesh.node.enums.NodeCapability>",
+      "description": "Optional request features this node really implements, reported in health. An unknown name fails startup. Standard key since 0.1.15 - infra.node.capabilities is a compatibility alias (this key wins when both are set)."
+    },
+    {
+      "name": "inframesh.node.public-paths",
+      "type": "java.util.List<java.lang.String>",
+      "description": "Spring path patterns served without the API key (never /api/**). Standard key since 0.1.15 - infra.node.public-paths is a compatibility alias (this key wins when both are set)."
+    }
   ]
 }

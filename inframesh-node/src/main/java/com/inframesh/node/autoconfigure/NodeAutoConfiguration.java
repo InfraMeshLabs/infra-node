@@ -17,19 +17,22 @@ import com.inframesh.node.router.DirectRouteRegistry;
 import com.inframesh.node.service.NodeHealthService;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
-import org.springframework.boot.context.properties.bind.Bindable;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 
 @AutoConfiguration
-@EnableConfigurationProperties(NodeProperties.class)
 public class NodeAutoConfiguration {
+
+    // inframesh.node.* (standard) with infra.node.* as a per-key alias - see NodePropertiesBinder.
+    @Bean
+    public NodeProperties nodeProperties(Environment environment) {
+        return NodePropertiesBinder.bind(environment, true);
+    }
 
     @Bean
     public SystemHealthCollector systemHealthCollector() {
@@ -57,7 +60,7 @@ public class NodeAutoConfiguration {
     @Bean
     public NodeHealthService nodeHealthService(SystemHealthCollector systemHealthCollector, GpuHealthCollector gpuHealthCollector, ActiveRequestCounter activeRequestCounter,
                                                NodeProperties properties) {
-        // Declared capabilities (infra.node.capabilities) go out in every health payload - DIRECT GET /api/v1/health
+        // Declared capabilities (inframesh.node.capabilities / infra.node.capabilities) go out in every health payload - DIRECT GET /api/v1/health
         // and OUTBOUND HEALTH alike.
         return new NodeHealthService(systemHealthCollector, gpuHealthCollector, activeRequestCounter, properties.capabilities());
     }
@@ -118,7 +121,7 @@ public class NodeAutoConfiguration {
     static class ReactiveDirectRouteCancelConfiguration {
 
         ReactiveDirectRouteCancelConfiguration() {
-            throw new IllegalStateException("infra.node.capabilities DIRECT_ROUTE_CANCEL needs a Servlet (Spring MVC) Router");
+            throw new IllegalStateException("DIRECT_ROUTE_CANCEL needs a Servlet (Spring MVC) Router (inframesh.node.capabilities / infra.node.capabilities)");
         }
     }
 
@@ -126,8 +129,7 @@ public class NodeAutoConfiguration {
 
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return Binder.get(context.getEnvironment()).bind("infra.node.capabilities", Bindable.setOf(NodeCapability.class))
-                    .map(capabilities -> capabilities.contains(NodeCapability.DIRECT_ROUTE_CANCEL)).orElse(false);
+            return NodePropertiesBinder.bind(context.getEnvironment(), false).capabilities().contains(NodeCapability.DIRECT_ROUTE_CANCEL);
         }
     }
 }

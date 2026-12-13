@@ -10,7 +10,9 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Inbound HTTP request authentication and declared capabilities ({@code infra.node.*}).
+ * Inbound HTTP request authentication and declared capabilities: {@code inframesh.node.*} (standard since 0.1.15) or
+ * {@code infra.node.*} (compatibility alias), resolved per key - the standard key wins when set. The SDK auto-configuration
+ * creates this bean; the {@code infra.node} annotation below only describes the alias keys for IDE metadata.
  *
  * @param apiKey       API key that every inbound HTTP request must present in {@code X-Infra-Api-Key}. Without it every
  *                     request is rejected with 401 (fail-closed).
