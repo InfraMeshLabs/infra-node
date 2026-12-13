@@ -95,7 +95,7 @@ All bodies are `application/json` (UTF-8) unless stated.
 | `application/x-ndjson` | One JSON object per line | Accepted for compatibility |
 | `application/json` | One JSON array of objects, streamed | Accepted for compatibility |
 
-**[CURRENT]** The Console reads all three the same way (covered by Console tests for each). The Java example Workers return `Flux<ChatStreamResponse>` without declaring a type, so Spring answers `*/*` with `application/json` (a streamed array) - this is expected to keep working; it has not been re-run against the examples.
+**[CURRENT]** The Console reads all three the same way (covered by Console tests for each). The Java example Workers return `Flux<ChatStreamResponse>` without declaring a type, so Spring answers `*/*` with `application/json` (a streamed array). Checked 2026-12-13 against `worker-stream-example` over real HTTP (random port, mocked model service): `Content-Type: application/json`, `Transfer-Encoding: chunked`, each array element sent as soon as it is produced (the first element arrived ~2 s before a delayed second one), the array closed and the response ended after the chunk with `finishReason`; a Spring `WebClient` (`bodyToFlux`) read the elements one by one as they arrived. `worker-tool-example` has the same controller signature and was not run. That is a compatible format, not a defect: the examples are not being switched to SSE.
 
 ### 3.5 DIRECT invoke and errors
 
