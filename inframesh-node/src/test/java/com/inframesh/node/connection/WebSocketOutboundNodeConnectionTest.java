@@ -123,6 +123,35 @@ class WebSocketOutboundNodeConnectionTest {
         }
     }
 
+    @Test
+    void consoleRejection_withoutRequestId_isLoggedAsWarning_withPrintableText() throws Exception {
+        server = new FakeConsoleServer();
+        connection = newConnection(options(server.baseUrl()));
+        Logger logger = (Logger) LoggerFactory.getLogger(WebSocketOutboundNodeConnection.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            connection.connect();
+            awaitState(NodeConnectionState.CONNECTED);
+            // What a Console (S3a) sends when it rejects a HEALTH: ERROR, requestId null, NodeError payload.
+            String message = "Malformed HEALTH payload\nforged: line" + "x".repeat(400);
+            server.sendTextFrame(JsonMapper.shared().writeValueAsString(new NodeEnvelope<>(UUID.randomUUID().toString(), NodeMessageType.ERROR,
+                    UUID.randomUUID(), Instant.now(), null, new NodeError(NodeError.MALFORMED_PAYLOAD, message))));
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (appender.list.stream().noneMatch(e -> e.getFormattedMessage().contains("rejected a message")) && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            ILoggingEvent warning = appender.list.stream().filter(e -> e.getFormattedMessage().contains("rejected a message")).findFirst().orElseThrow();
+            assertThat(warning.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
+            assertThat(warning.getFormattedMessage()).contains("code=MALFORMED_PAYLOAD").contains("Malformed HEALTH payload forged: line")
+                    .doesNotContain("\n").hasSizeLessThan(400);
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Heartbeat
     // ------------------------------------------------------------------
