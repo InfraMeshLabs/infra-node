@@ -1,12 +1,12 @@
 # InfraMesh Node Wire Protocol
 
-**Status: DRAFT** (2026-12-13). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. It is **not frozen**: the SDK 1.0 contract is frozen at the release-candidate stage, and anything here may still change before then.
+**Status: DRAFT** (2026-12-13; updated for the Console S3a changes). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. It is **not frozen**: the SDK 1.0 contract is frozen at the release-candidate stage, and anything here may still change before then.
 
 Each rule carries one of these labels:
 
 | Label | Meaning |
 |---|---|
-| **[CURRENT]** | What the Console and the Java SDK `0.1.14` actually do today (checked against the code). |
+| **[CURRENT]** | What the Console and the Java SDK `0.1.14` actually do today (checked against the code). Where a rule says "Console (S3a)", it applies to Console versions that include the S3a changes; older Consoles behave as noted. |
 | **[PLANNED 1.0]** | A change that is designed and expected before SDK 1.0. Not implemented yet - do not rely on it. |
 | **[1.x CANDIDATE]** | A possible compatible extension after 1.0. Not designed in detail, not implemented. |
 
@@ -87,7 +87,15 @@ All bodies are `application/json` (UTF-8) unless stated.
 - Idle limit: the Console allows at most `stream-idle-timeout` (default 60 s) before the first chunk and between chunks, then cancels (`WORKER_REQUEST_TIMEOUT`). There is no total stream duration limit.
 - Cancellation: the Console closes the HTTP request. There is no DIRECT stream cancel endpoint.
 
-**[CURRENT]**, not pinned down: the framing / `Content-Type`. The Console sends no explicit `Accept` header and decodes the response with Spring's codecs, which accept a JSON array (`application/json`), newline-delimited JSON (`application/x-ndjson`) and Server-Sent Events (`text/event-stream`, one JSON object per `data:` event). InfraMesh's own tests cover SSE; the other two rely on the framework. The Java example Workers do not set a type and leave it to Spring content negotiation. **[PLANNED 1.0]** The accepted framing will be stated explicitly in this document (the set is still to be decided; no new format will be invented).
+**Framing** (decided 2026-12-13): the Worker chooses the format; the Console sends `Accept: */*` and does not ask for one.
+
+| `Content-Type` | Element framing | Status |
+|---|---|---|
+| `text/event-stream` | One `ChatStreamResponse` JSON object per SSE event, in the `data:` field (`data:{...}` + blank line). No event names, ids or a `[DONE]` sentinel. | **Standard.** New Workers SHOULD use this. |
+| `application/x-ndjson` | One JSON object per line | Accepted for compatibility |
+| `application/json` | One JSON array of objects, streamed | Accepted for compatibility |
+
+**[CURRENT]** The Console reads all three the same way (covered by Console tests for each). The Java example Workers return `Flux<ChatStreamResponse>` without declaring a type, so Spring answers `*/*` with `application/json` (a streamed array) - this is expected to keep working; it has not been re-run against the examples.
 
 ### 3.5 DIRECT invoke and errors
 
@@ -219,7 +227,7 @@ When a connection closes, every request still waiting on it fails on the Console
 
 ### 4.9 Errors sent by the Console
 
-**[CURRENT]** The Console answers a rejected `HEALTH` (unreadable payload, unknown Node, or an internal failure applying it) with `ERROR`, `requestId: null` and payload `{"message": "..."}` **without a `code`**. The Java SDK only logs it at debug level. **[PLANNED 1.0]** The payload will be a full `NodeError` with a `code`; Nodes MUST already accept a missing `code`.
+**[CURRENT]** The Console answers a rejected `HEALTH` with `ERROR`, `requestId: null` and a `NodeError` payload: `MALFORMED_PAYLOAD` for an unreadable payload (including a missing `status`), `REQUEST_FAILED` for an unknown Node or a failure applying it - Console (S3a). Older Consoles sent `{"message": "..."}` without a `code`, so Nodes MUST accept a missing `code`. The Java SDK `0.1.14` only logs this `ERROR` at debug level.
 
 ### 4.10 Message size
 
@@ -371,7 +379,7 @@ There is no capability or concurrency field. The metrics are observations by one
 | `UNSUPPORTED_RESPONSE_FORMAT`, `UNSUPPORTED_TOOL_CALLING`, `UNSUPPORTED_TOOL_CHOICE` | The Node refused a format / tool feature it does not support. |
 | Router refusal codes (§3.5) | A Router refuses to choose (OUTBOUND: `ERROR`; DIRECT: `422`). |
 
-**[CURRENT]** The Console maps only the Router refusal codes to specific client errors; every other code becomes `WORKER_RESPONSE_ERROR` (or a Router error). For streams the Console currently drops the code. **[PLANNED 1.0]** The Console keeps the code for streams too.
+**[CURRENT]** The Console maps only the Router refusal codes to specific client errors; every other code becomes `WORKER_RESPONSE_ERROR` (or a Router error). The code of a `STREAM_ERROR` (or an `ERROR` for a stream) is kept like a non-streaming one - Console (S3a); older Consoles dropped it. The client-facing result is the same either way.
 
 ## 6. Capabilities
 
@@ -392,7 +400,7 @@ Declared in Health `capabilities` (both modes). **Unknown names are ignored by t
 
 **[CURRENT]** Revision `2` means: the `capabilities` list is the **complete** statement of the tool features (`TOOL_CALLING`, `TOOL_CHOICE_REQUIRED`, `TOOL_CHOICE_NAMED`) - listed = supported, absent = not supported - and (DIRECT) the Worker may receive tool requests on v3. Any other value, including missing or `null`, is "legacy": the Console assumes `TOOL_CALLING` is supported, assumes `REQUIRED` / named tool choice are not, and never uses v3. Format capabilities mean the same under every revision. The Java SDK `0.1.10`+ reports `2`.
 
-**[PLANNED 1.0]** A higher revision will be defined as a **compatible extension** of revision 2: everything revision 2 means stays true, and a higher revision may only add meaning. A change that would break revision 2's meaning is not a revision bump. Consoles will read a revision above the highest they know as the highest they know (today: `2`); missing, `null`, non-integer and values below `2` stay legacy. A Node SHOULD keep reporting `2` until a newer revision is published here.
+**[CURRENT]** A higher revision is a **compatible extension** of revision 2: everything revision 2 means stays true, and a higher revision may only add meaning. A change that would break revision 2's meaning is not a revision bump. The Console reads a revision above the highest it knows as the highest it knows (today: `2`); missing, `null` and values below `2` are legacy - Console (S3a). Older Consoles treated every value other than exactly `2` as legacy, so a Node SHOULD keep reporting `2` until a newer revision is published here.
 
 ## 7. Receiving unexpected values
 
@@ -401,11 +409,11 @@ Declared in Health `capabilities` (both modes). **Unknown names are ignored by t
 | Unknown JSON field | Ignored (both sides). |
 | Unknown capability name | Ignored by the Console. |
 | Unknown `NodeError.code` | Generic failure. |
-| Unknown envelope `type` | The whole message is dropped by the receiver (Console: logged; SDK: debug log). A request whose reply was dropped waits for its timeout. **Do not send types the peer has not declared support for.** |
-| Missing envelope `type` | Console: unexpected server error and close `1011` (code analysis, not yet tested). **[PLANNED 1.0]** dropped as a malformed message. |
+| Unknown envelope `type` | The whole message is dropped by the receiver (Console: logged with the type name and `requestId`, never the body; SDK: debug log). A request whose reply was dropped waits for its timeout. **Do not send types the peer has not declared support for.** |
+| Missing envelope `type` | Console (S3a): dropped as a malformed message and logged; the connection and other requests are not affected. Older Consoles hit an internal error and closed the connection with `1011`, failing every request on it. |
 | Missing / mismatched envelope `nodeId` | Dropped by the Console. |
 | Unknown enum value in a request (Console → Node): `role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `executionLocation` | Java SDK: the request fails with `MALFORMED_PAYLOAD` (DIRECT examples: `400`). |
-| Unknown enum value in a reply (Node → Console): `finishReason` | OUTBOUND: the client request fails with an internal error; DIRECT: `WORKER_RESPONSE_ERROR`. |
+| Unreadable reply payload (Node → Console), e.g. an unknown `finishReason` or a wrong type | The request fails with `WORKER_RESPONSE_ERROR` (Router: Router error), in DIRECT and OUTBOUND, streaming and not - Console (S3a). Older Consoles answered OUTBOUND clients with an internal error (`500`). |
 | Unknown `status` in Health | OUTBOUND: the HEALTH is rejected (`ERROR`); DIRECT: the Node is marked unreachable. |
 
 **[PLANNED 1.0]** Unknown values will be handled per meaning instead of failing everywhere: response / status values become "unknown" where that is safe (an unknown `status` counts as not `UP`; an unknown `executionLocation` counts as not local; an unknown `finishReason` is treated as no finish reason), while values that change what a request does (`role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`) stay rejected. Until then, senders MUST NOT send enum values the receiver may not know; new values will be introduced behind capabilities.
@@ -425,6 +433,5 @@ What may change within v1 (1.x, when frozen): new optional fields, new error cod
 
 ## 9. Not covered / not verified
 
-- DIRECT stream framing (§3.4) is not pinned down yet.
 - The behaviour marked "code analysis" has not been run.
 - Non-Java Nodes: the only one in the InfraMesh repositories is the Python Laya Router example (DIRECT only, written against an older contract); no non-Java Worker exists. Nothing in this document has been run against a third-party implementation.
