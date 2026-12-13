@@ -1,5 +1,6 @@
 package com.inframesh.node.dto;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.inframesh.node.enums.FinishReason;
 
 import java.util.List;
@@ -12,6 +13,8 @@ import java.util.List;
 public record ChatResponse(
         String message,
         List<ToolCall> toolCalls,
+        // An unknown value (a newer Worker) reads as null - "no finish reason" - instead of failing the whole reply (wire-protocol.md §7, since 0.1.15).
+        @JsonFormat(with = JsonFormat.Feature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
         FinishReason finishReason,
         Usage usage
 ) {
