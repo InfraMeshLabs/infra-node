@@ -227,7 +227,7 @@ When a connection closes, every request still waiting on it fails on the Console
 
 ### 4.9 Errors sent by the Console
 
-**[CURRENT]** The Console answers a rejected `HEALTH` with `ERROR`, `requestId: null` and a `NodeError` payload: `MALFORMED_PAYLOAD` for an unreadable payload (including a missing `status`), `REQUEST_FAILED` for an unknown Node or a failure applying it - Console (S3a). Older Consoles sent `{"message": "..."}` without a `code`, so Nodes MUST accept a missing `code`. The Java SDK `0.1.14` only logs this `ERROR` at debug level.
+**[CURRENT]** The Console answers a rejected `HEALTH` with `ERROR`, `requestId: null` and a `NodeError` payload: `MALFORMED_PAYLOAD` for an unreadable payload (including a missing `status`), `REQUEST_FAILED` for an unknown Node or a failure applying it - Console (S3a). Older Consoles sent `{"message": "..."}` without a `code`, so Nodes MUST accept a missing `code`. The Java SDK `0.1.14` only logs this `ERROR` at debug level; `0.1.15` (not published yet) logs it as a WARN with the code and message (control characters removed, length capped), once per rejected message.
 
 ### 4.10 Message size
 
@@ -347,7 +347,7 @@ There is no capability or concurrency field. The metrics are observations by one
 
 | Field | Type | Notes |
 |---|---|---|
-| `status` | `UP` \| `DOWN` | required; a health report without it is rejected |
+| `status` | `UP` \| `DOWN` | Nodes MUST send it. A report without a known value never counts as `UP` (see §7) |
 | `system` | object \| null | `{cpu: {name, usage}, memory: {total, used, available}, gpus: [{index, name, usage, totalMemory, usedMemory, availableMemory}]}` (bytes / percent) |
 | `runtime` | object \| null | `{activeRequests: integer|null}` - inference calls running on the Node now (not a queue). Informational. |
 | `capabilities` | string[] \| null | §6.1 |
@@ -414,9 +414,9 @@ Declared in Health `capabilities` (both modes). **Unknown names are ignored by t
 | Missing / mismatched envelope `nodeId` | Dropped by the Console. |
 | Unknown enum value in a request (Console → Node): `role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `executionLocation` | Java SDK: the request fails with `MALFORMED_PAYLOAD` (DIRECT examples: `400`). |
 | Unreadable reply payload (Node → Console), e.g. an unknown `finishReason` or a wrong type | The request fails with `WORKER_RESPONSE_ERROR` (Router: Router error), in DIRECT and OUTBOUND, streaming and not - Console (S3a). Older Consoles answered OUTBOUND clients with an internal error (`500`). |
-| Unknown `status` in Health | OUTBOUND: the HEALTH is rejected (`ERROR`); DIRECT: the Node is marked unreachable. |
+| Missing or unknown `status` in Health | Never read as `UP`. Console (S3b) with a receiver that reads unknown values as `null` (Java SDK `0.1.15`+): the Node is marked offline (not offered for new requests) and the rest of the report - capabilities, runtime, system - is applied; OUTBOUND answers `HEALTH_ACK` and keeps the connection; a later `UP` report brings it back. A missing `status` is handled this way by every Console with S3b. Otherwise (older Console, or the SDK `0.1.14` reader with an unknown value): OUTBOUND rejects the HEALTH (`ERROR`, nothing applied), DIRECT marks the Node unreachable. An unreadable Health (not an object, wrong field types) is always rejected. |
 
-**[PLANNED 1.0]** Unknown values will be handled per meaning instead of failing everywhere: response / status values become "unknown" where that is safe (an unknown `status` counts as not `UP`; an unknown `executionLocation` counts as not local; an unknown `finishReason` is treated as no finish reason), while values that change what a request does (`role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`) stay rejected. Until then, senders MUST NOT send enum values the receiver may not know; new values will be introduced behind capabilities.
+**[PLANNED 1.0]** Unknown values are handled per meaning instead of failing everywhere. **Implemented in the Java SDK `0.1.15` (in development, not published yet)**: an unknown `finishReason` (in `ChatResponse` / `ChatStreamResponse`), `status` (Health) or `executionLocation` (`ModelInfo`) is read as `null` - no finish reason / not `UP` / not local - and the rest of the message is kept. Values that change what a request does or who may do it (`role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `nodeType`) stay rejected. This is a per-field rule, not a relaxed mapper. It applies only where the **receiver** uses `0.1.15` or later: the Console once it is built against it, a Router built against it; receivers on `0.1.14` or older still reject unknown values. Until 1.0, senders MUST NOT send enum values the receiver may not know; new values will be introduced behind capabilities.
 
 ## 8. Compatibility rules
 
