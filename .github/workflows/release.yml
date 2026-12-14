@@ -89,8 +89,16 @@ jobs:
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             echo "Release ${GITHUB_REF_NAME} already exists. Skipping."
           else
+            # Release notes written for this tag (.github/releases/<tag>.md in the tagged commit) are used from the first publication,
+            # so breaking changes are described as soon as the release appears. Without that file, notes are generated as before.
+            notes=".github/releases/${GITHUB_REF_NAME}.md"
+            if [ -f "$notes" ]; then
+              set -- --notes-file "$notes"
+            else
+              set -- --generate-notes
+            fi
             gh release create "${GITHUB_REF_NAME}" \
               --title "${GITHUB_REF_NAME}" \
-              --generate-notes \
+              "$@" \
               --verify-tag
           fi

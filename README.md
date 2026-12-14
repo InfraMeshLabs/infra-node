@@ -803,7 +803,7 @@ infra:
 
 ### Settings prefix (since `0.1.15`)
 
-The examples in this README use `infra.node.*` because it works with the published `0.1.14` and with `0.1.15`. With `0.1.15`
+The examples in this README use `infra.node.*` because it works with `0.1.14` and earlier as well as with `0.1.15`. With `0.1.15`
 or later, prefer `inframesh.node.*`:
 
 From `0.1.15`, `api-key`, `capabilities` and `public-paths` have the standard prefix `inframesh.node.*` (the same prefix as the OUTBOUND
@@ -835,7 +835,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.14'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.15'
 }
 ```
 
@@ -845,7 +845,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.14</version>
+    <version>0.1.15</version>
 </dependency>
 ```
 
@@ -855,7 +855,7 @@ The SDK brings Jackson 3 (`tools.jackson.core:jackson-databind`, an `api` depend
 modules as ordinary versioned dependencies - it does not force versions on your build (no enforced
 platform, no resolution strategy). `0.1.13` and earlier publish `jackson-databind` / `jackson-core` 3.1.5,
 which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24, GHSA-7hhh-6rmp-j9qf, GHSA-p6pp-m3f8-5c89).
-`0.1.14` publishes Jackson 3.1.8 (security patch release).
+`0.1.14` and later publish Jackson 3.1.8 (security patch release).
 
 Which Jackson your application actually runs depends on how your build manages versions, with any SDK release:
 
@@ -942,9 +942,9 @@ guaranteed. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
 
 `infra-node` follows semantic versioning.
 
-### `0.1.15` (in development - not published to Maven Central yet)
+### `0.1.15`
 
-The installation examples above stay on the published `0.1.14` until `0.1.15` is released. Changes:
+Release notes: [.github/releases/v0.1.15.md](.github/releases/v0.1.15.md). Changes:
 
 - **Breaking (source and binary): two convenience constructors removed** - `RoutingRequest(List<ChatMessage>, ChatOptions,
   RoutingHints, List<ToolDefinition>, ToolChoice)` and `WorkerRequest(List<ChatMessage>, ChatOptions, List<ToolDefinition>,
@@ -969,7 +969,7 @@ The installation examples above stay on the published `0.1.14` until `0.1.15` is
 
 The content of this policy and of the [wire protocol](docs/wire-protocol.md) was **frozen on 2026-12-14** as the SDK 1.0
 contract. It applies to `1.0.0` and every later `1.x` release. Freezing the contract is not a release: no `1.0.0` (or
-release-candidate) artifact has been published or verified yet, and the next published version is planned to be `0.1.15`.
+release-candidate) artifact has been published or verified yet; `0.1.15` is a `0.x` release.
 `0.x` releases are not bound by it.
 
 **Version numbers.** The SDK follows [Semantic Versioning](https://semver.org/). Three version numbers are kept apart and
