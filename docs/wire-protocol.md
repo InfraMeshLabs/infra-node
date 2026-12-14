@@ -1,12 +1,12 @@
 # InfraMesh Node Wire Protocol
 
-**Status: DRAFT** (2026-12-13; updated for the Console S3a changes). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. It is **not frozen**: the SDK 1.0 contract is frozen at the release-candidate stage, and anything here may still change before then.
+**Status: RELEASE-CANDIDATE DRAFT - content settled, not frozen** (2026-12-13; reviewed against the code 2026-12-14). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15` (in development) and is the proposed SDK 1.0 wire contract. It is **not frozen yet**: the freeze needs the maintainers' approval and the released artifacts to be verified, so it may still change before `1.0.0`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-for-1x---release-candidate-draft-not-frozen-yet).
 
 Each rule carries one of these labels:
 
 | Label | Meaning |
 |---|---|
-| **[CURRENT]** | What the Console and the Java SDK `0.1.14` actually do today (checked against the code). Where a rule says "Console (S3a)", it applies to Console versions that include the S3a changes; older Consoles behave as noted. |
+| **[CURRENT]** | What the Console and the Java SDK actually do today (checked against the code). The published SDK is `0.1.14`; where `0.1.15` (in development) behaves differently, the rule says so. Where a rule says "Console (S3a)" / "(S3b)", it applies to Console versions that include those changes; older Consoles behave as noted. |
 | **[PLANNED 1.0]** | A change that is designed and expected before SDK 1.0. Not implemented yet - do not rely on it. |
 | **[1.x CANDIDATE]** | A possible compatible extension after 1.0. Not designed in detail, not implemented. |
 
@@ -136,7 +136,7 @@ Every message, in both directions, is one WebSocket **text** message holding one
 | `REQUEST` | Console → Node | set | `WorkerRequest` (Worker) / `RoutingRequest` (Router) | Non-streaming |
 | `RESPONSE` | Node → Console | same as REQUEST | `ChatResponse` / `RoutingResponse` | Ends the request |
 | `ERROR` | Node → Console | same as REQUEST | `NodeError` | Ends the request |
-| `ERROR` | Console → Node | `null` | `{"message": ...}` | HEALTH rejected (see §4.9) |
+| `ERROR` | Console → Node | `null` | `NodeError` (older Consoles: `{"message": ...}` without `code`) | HEALTH rejected (see §4.9) |
 | `STREAM_REQUEST` | Console → Node | set | `WorkerRequest` | Workers only |
 | `STREAM_CHUNK` | Node → Console | same | `{"sequence": n, "data": ChatStreamResponse}` | `sequence` starts at 0 and increases by 1 |
 | `STREAM_COMPLETE` | Node → Console | same | `{"chunkCount": n}` | `n` = number of chunks sent; ends the stream |
@@ -412,11 +412,12 @@ Declared in Health `capabilities` (both modes). **Unknown names are ignored by t
 | Unknown envelope `type` | The whole message is dropped by the receiver (Console: logged with the type name and `requestId`, never the body; SDK: debug log). A request whose reply was dropped waits for its timeout. **Do not send types the peer has not declared support for.** |
 | Missing envelope `type` | Console (S3a): dropped as a malformed message and logged; the connection and other requests are not affected. Older Consoles hit an internal error and closed the connection with `1011`, failing every request on it. |
 | Missing / mismatched envelope `nodeId` | Dropped by the Console. |
-| Unknown enum value in a request (Console → Node): `role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `executionLocation` | Java SDK: the request fails with `MALFORMED_PAYLOAD` (DIRECT examples: `400`). |
+| Unknown enum value in a request (Console → Node): `role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy` | Java SDK: the request fails with `MALFORMED_PAYLOAD` (DIRECT examples: `400`). |
+| Unknown `executionLocation` in a `RoutingRequest` candidate (Console → Router) | Java SDK `0.1.15`+: read as `null` = unknown, treated as not local (below). Java SDK `0.1.14`: the request fails with `MALFORMED_PAYLOAD`. |
 | Unreadable reply payload (Node → Console), e.g. an unknown `finishReason` or a wrong type | The request fails with `WORKER_RESPONSE_ERROR` (Router: Router error), in DIRECT and OUTBOUND, streaming and not - Console (S3a). Older Consoles answered OUTBOUND clients with an internal error (`500`). |
 | Missing or unknown `status` in Health | Never read as `UP`. Console (S3b) with a receiver that reads unknown values as `null` (Java SDK `0.1.15`+): the Node is marked offline (not offered for new requests) and the rest of the report - capabilities, runtime, system - is applied; OUTBOUND answers `HEALTH_ACK` and keeps the connection; a later `UP` report brings it back. A missing `status` is handled this way by every Console with S3b. Otherwise (older Console, or the SDK `0.1.14` reader with an unknown value): OUTBOUND rejects the HEALTH (`ERROR`, nothing applied), DIRECT marks the Node unreachable. An unreadable Health (not an object, wrong field types) is always rejected. |
 
-**[PLANNED 1.0]** Unknown values are handled per meaning instead of failing everywhere. **Implemented in the Java SDK `0.1.15` (in development, not published yet)**: an unknown `finishReason` (in `ChatResponse` / `ChatStreamResponse`), `status` (Health) or `executionLocation` (`ModelInfo`) is read as `null` - no finish reason / not `UP` / not local - and the rest of the message is kept. Values that change what a request does or who may do it (`role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `nodeType`) stay rejected. This is a per-field rule, not a relaxed mapper. It applies only where the **receiver** uses `0.1.15` or later: the Console once it is built against it, a Router built against it; receivers on `0.1.14` or older still reject unknown values. Until 1.0, senders MUST NOT send enum values the receiver may not know; new values will be introduced behind capabilities.
+**[CURRENT in `0.1.15`, part of the 1.0 contract]** Unknown values are handled per meaning instead of failing everywhere. **Implemented in the Java SDK `0.1.15` (in development, not published yet)**: an unknown `finishReason` (in `ChatResponse` / `ChatStreamResponse`), `status` (Health) or `executionLocation` (`ModelInfo`) is read as `null` - no finish reason / not `UP` / not local - and the rest of the message is kept. Values that change what a request does or who may do it (`role`, `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `nodeType`) stay rejected. This is a per-field rule, not a relaxed mapper. It applies only where the **receiver** uses `0.1.15` or later: the Console once it is built against it, a Router built against it; receivers on `0.1.14` or older still reject unknown values. Until 1.0, senders MUST NOT send enum values the receiver may not know; new values will be introduced behind capabilities.
 
 ## 8. Compatibility rules
 

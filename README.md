@@ -965,13 +965,62 @@ The installation examples above stay on the published `0.1.14` until `0.1.15` is
   report.
 - Wire format, message types, capability names and `capabilityRevision` (2) are unchanged.
 
-### Compatibility policy (proposed for `1.x`, not frozen)
+### Compatibility policy (for `1.x` - release-candidate draft, not frozen yet)
 
-Public stable API (the request / response / health records, handlers, guards, error carriers, endpoint constants and the
-documented settings keys) keeps its signatures within `1.x`; a new record component keeps the previous canonical constructor.
-Classes not listed in this README (auto-configuration, collectors, filters, the WebSocket client implementation) are internal
-and may change in any release. Wire compatibility rules are in [docs/wire-protocol.md](docs/wire-protocol.md#8-compatibility-rules).
-Breaking changes wait for `2.0`, except fixes for security problems, which are announced in the release notes and an advisory.
+This policy applies from `1.0.0`. It is the contract proposed for the SDK 1.0 release candidate; it becomes binding only
+when the contract is frozen and `1.0.0` is released. Until then (`0.x`) public APIs and protocol contracts may still change.
+
+**Version numbers.** The SDK follows [Semantic Versioning](https://semver.org/). Three version numbers are kept apart and
+change independently: the SDK artifact version (this library - never sent on the wire), the wire protocol version (`v1` in
+the paths) and the capability revision (`capabilityRevision`, currently `2`) - see
+[docs/wire-protocol.md](docs/wire-protocol.md#2-versions).
+
+| Release | May contain |
+| --- | --- |
+| MAJOR (`2.0`) | Incompatible changes to the public API or the wire contract, removal of deprecated API |
+| MINOR (`1.x`) | Compatible additions: new types, methods, optional fields, capabilities, error codes |
+| PATCH (`1.x.y`) | Fixes that keep the public API and the wire contract |
+
+**Public API** (covered by this policy):
+
+| Area | Types / keys |
+| --- | --- |
+| Worker messages | `WorkerRequest`, `ChatMessage`, `ChatOptions`, `ChatResponse`, `ChatStreamResponse`, `ToolCall`, `ToolCallDelta`, `ToolChoice`, `ToolDefinition`, `Usage`, `ResponseFormat` (with `Type`, `JsonSchema`) |
+| Router messages | `RoutingRequest`, `RoutingHints`, `RoutingResponse`, `WorkerCandidate`, `ModelInfo` |
+| Health | `NodeHealthResponse` (with its nested `SystemInfo`, `RuntimeInfo`, `CpuInfo`, `MemoryInfo`, `GpuInfo`), `ActiveRequestCounter` |
+| Wire records and enums | `NodeEnvelope`, `NodeError`, `NodeRegistrationRequest`, `NodeRegistrationResponse`, the enums in `com.inframesh.node.enums` (see the wire rules for adding values) |
+| Extension points | `NodeRequestHandler`, `NodeStreamRequestHandler`, `NodeErrorCarrier`, `NodeRequestException`, `ResponseFormatGuard`, `ToolCallingGuard`, `NodeEndpoints` |
+| Settings keys | `inframesh.node.api-key` / `capabilities` / `public-paths` (alias `infra.node.*`), `inframesh.node.connection-mode` / `console-url` / `node-id` / `credential`, `inframesh.node.outbound.heartbeat-interval` / `health-interval` / `response-timeout` / `reconnect.initial-delay` / `reconnect.max-delay` |
+
+**Experimental** (may change in a minor release): `NodeMessageHandler`, `OutboundNodeConnection`, `DirectRouteCancelResponse`,
+`NodeHeartbeat`, `NodeStreamChunk`, `NodeStreamComplete` (their JSON is part of the wire contract; the Java types are not).
+
+**Internal** (no compatibility promise, even when the class is `public`): `WebSocketOutboundNodeConnection`, everything in the
+`com.inframesh.node.autoconfigure`, `.collector`, `.filter`, `.router` and `.service` packages, `HealthCheckController`, `NodeProperties`,
+`NodeConnectionProperties`, `NodeConnectionState`. Configure them through the settings keys above, not through the classes.
+
+**Three kinds of compatibility** are judged separately for every change:
+
+- **Source** - code written against the SDK still compiles.
+- **Binary** - code compiled against an older `1.x` still links and runs without recompiling.
+- **Wire** - JSON requests and responses and the DIRECT / OUTBOUND messages from the other version are still handled (rules in
+  [docs/wire-protocol.md](docs/wire-protocol.md#8-compatibility-rules)).
+
+A change can be compatible on the wire but not in Java. The records are Java records: adding a component changes the canonical
+constructor (and record patterns), so a new optional JSON field is **not** automatically source or binary compatible. Within
+`1.x` a new component is added only together with a constructor that keeps the previous canonical signature. Interfaces you
+implement (`NodeRequestHandler`, `NodeStreamRequestHandler`, ...) only gain `default` methods. The meaning, unit and `null`
+rules of existing fields, error codes and capabilities do not change within `1.x`.
+
+**Deprecation.** Public API that is to be removed is first marked `@Deprecated` and stays available (and working) for the rest
+of `1.x`; it is removed no earlier than `2.0`. Settings aliases (`infra.node.*`) follow the same rule.
+
+**Security exception.** A fix for a security problem may break compatibility within `1.x` when there is no compatible fix. Such
+a change is listed in the release notes with the affected versions and the reason, and announced in a security advisory (as
+for the fail-closed API key check in `0.1.11`).
+
+Changes before `1.0.0` are not bound by this policy - for example the two constructors removed in `0.1.15` above. No support
+period or end-of-life date has been set for `1.x`; see [SECURITY.md](SECURITY.md) for which versions receive security fixes.
 
 The `0.x` release line represents the active development phase of the SDK. Public APIs and protocol contracts may change before `1.0.0`.
 

@@ -15,8 +15,10 @@ version under development on the `dev` branch - are not supported releases.
 | Older 0.1.x versions | No - upgrade to the latest published version |
 | Unpublished versions (for example the next 0.1.x under development) | No - not a release |
 
-The compatibility and deprecation policy for 1.x is being defined as part of the SDK 1.0 contract and will
-be published with the 1.0 release candidate. No 1.x support period or end-of-life date has been set yet.
+The compatibility and deprecation policy for 1.x is drafted in the README
+([Compatibility policy](README.md#compatibility-policy-for-1x---release-candidate-draft-not-frozen-yet)) and becomes binding
+when the 1.0 contract is frozen and 1.0.0 is released. 1.x is not released yet, so it is not listed above.
+No 1.x support period or end-of-life date has been set yet.
 
 ## Scope
 
