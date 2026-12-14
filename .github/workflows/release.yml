@@ -1,13 +1,9 @@
 name: Release
 
 on:
-  # Automatic triggers are paused until the January 2027 release preparation (InfraMesh remote CI suspension -
-  # infra-console docs/architecture-roadmap.md C10). To restore: remove the "# [paused] " prefix from the lines below,
-  # delete this note and any line marked "[paused-added]".
-  # [paused] push:
-  # [paused]   tags:
-  # [paused]     - 'v*.*.*'
-  workflow_dispatch:  # [paused-added] keeps the workflow valid while automatic triggers are paused - remove when restoring
+  push:
+    tags:
+      - 'v*.*.*'
 
 # Nothing by default; the job below asks only for what it uses.
 permissions: {}
