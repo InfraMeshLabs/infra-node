@@ -265,7 +265,7 @@ class WebSocketOutboundNodeConnectionTest {
     }
 
     // ------------------------------------------------------------------
-    // Reconnect policy by Console signal (0.1.16, F-3)
+    // Reconnect policy by Console signal (0.1.15, F-3)
     // ------------------------------------------------------------------
 
     @Test

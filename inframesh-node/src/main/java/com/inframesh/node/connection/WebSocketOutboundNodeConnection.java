@@ -394,9 +394,10 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
         state.set(NodeConnectionState.RECONNECTING);
         Duration credentialFailureDelay = properties.getOutbound().getReconnect().getCredentialFailureDelay();
+        Duration maxDelay = properties.getOutbound().getReconnect().getMaxDelay();
         long delayMillis = switch (signal.kind()) {
-            case CREDENTIAL -> ReconnectPolicy.credentialRetryMillis(credentialFailureDelay);
-            case RATE_LIMITED -> ReconnectPolicy.rateLimitedMillis(backoff.nextDelayMillis(), signal.retryAfterMillis(), credentialFailureDelay);
+            case CREDENTIAL -> ReconnectPolicy.credentialRetryMillis(credentialFailureDelay, maxDelay);
+            case RATE_LIMITED -> ReconnectPolicy.rateLimitedMillis(backoff.nextDelayMillis(), signal.retryAfterMillis(), credentialFailureDelay, maxDelay);
             default -> backoff.nextDelayMillis();
         };
         lastReconnectDelayMillis = delayMillis;
