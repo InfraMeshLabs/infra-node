@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  * first; the decision and the interrupt are taken under the request's lock so the handler thread
  * is never interrupted after it left the handler (it is a pooled thread).
  *
- * Request deadline (0.1.16): a {@code WorkerRequest} / {@code RoutingRequest} carrying {@code timeoutMillis} is measured
+ * Request deadline (0.1.15): a {@code WorkerRequest} / {@code RoutingRequest} carrying {@code timeoutMillis} is measured
  * from its arrival. Already expired when its turn comes (zero / negative, or used up while queued) - it never reaches the
  * handler and ends with {@code ERROR(}{@link NodeError#REQUEST_FAILED}{@code )}. Otherwise the remaining budget cancels it
  * exactly like a CANCEL would (interrupt, {@code ERROR(CANCELLED)}) - whichever of the two comes first. Without the field

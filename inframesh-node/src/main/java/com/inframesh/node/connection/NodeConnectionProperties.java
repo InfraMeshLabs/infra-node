@@ -153,7 +153,9 @@ public class NodeConnectionProperties {
              * Delay before retrying after Console rejected this node's credential (close 4002 revoked / 4003 expired,
              * or handshake HTTP 401), plus up to 10% jitter. Such a rejection does not recover by retrying quickly -
              * the credential read at startup stays the same - so the node retries rarely instead of every few seconds.
-             * Also the upper bound of an honored HTTP 429 {@code Retry-After}.
+             * Also the upper bound of an honored HTTP 429 {@code Retry-After}. A value shorter than {@code max-delay}
+             * (including zero or negative) is raised to {@code max-delay}, so a rejected node never retries faster than the
+             * normal backoff does.
              */
             private Duration credentialFailureDelay = Duration.ofMinutes(5);
 

@@ -14,7 +14,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * How {@link WebSocketOutboundNodeConnection} reacts to losing (or failing to open) its connection, by the signal
- * Console gave (0.1.16):
+ * Console gave (0.1.15):
  * <ul>
  *     <li>close 4002 credential revoked / 4003 credential expired / handshake HTTP 401 - {@link Kind#CREDENTIAL}: retry
  *     only after the long credential-failure delay (default 5 min, +0-10% jitter), never on the short backoff.</li>
@@ -98,17 +98,30 @@ final class ReconnectPolicy {
         }
     }
 
-    /** The long credential-failure delay plus 0-10% jitter, so many nodes rejected at once do not retry in lockstep. */
-    static long credentialRetryMillis(Duration credentialFailureDelay) {
-        long base = Math.max(1, credentialFailureDelay.toMillis());
+    static final Duration DEFAULT_CREDENTIAL_FAILURE_DELAY = Duration.ofMinutes(5);
+
+    /**
+     * The effective long delay: the configured {@code credential-failure-delay}, never shorter than {@code reconnect.max-delay}
+     * (a zero, negative or tiny value must not make a rejected node retry faster than the normal backoff ever does), and the
+     * default 5 minutes when it is unset ({@code null}).
+     */
+    static long longDelayMillis(Duration credentialFailureDelay, Duration maxDelay) {
+        long configured = credentialFailureDelay == null ? DEFAULT_CREDENTIAL_FAILURE_DELAY.toMillis() : credentialFailureDelay.toMillis();
+        long floor = maxDelay == null ? 1 : Math.max(1, maxDelay.toMillis());
+        return Math.max(configured, floor);
+    }
+
+    /** The long delay ({@link #longDelayMillis}) plus 0-10% jitter, so many nodes rejected at once do not retry in lockstep. */
+    static long credentialRetryMillis(Duration credentialFailureDelay, Duration maxDelay) {
+        long base = longDelayMillis(credentialFailureDelay, maxDelay);
         return base + ThreadLocalRandom.current().nextLong(base / 10 + 1);
     }
 
-    /** At least the backoff delay; a valid Retry-After raises it, capped at the credential-failure delay. */
-    static long rateLimitedMillis(long backoffMillis, Long retryAfterMillis, Duration credentialFailureDelay) {
+    /** At least the backoff delay; a valid Retry-After raises it, capped at the long delay ({@link #longDelayMillis}). */
+    static long rateLimitedMillis(long backoffMillis, Long retryAfterMillis, Duration credentialFailureDelay, Duration maxDelay) {
         if (retryAfterMillis == null) {
             return backoffMillis;
         }
-        return Math.max(backoffMillis, Math.min(retryAfterMillis, Math.max(1, credentialFailureDelay.toMillis())));
+        return Math.max(backoffMillis, Math.min(retryAfterMillis, longDelayMillis(credentialFailureDelay, maxDelay)));
     }
 }

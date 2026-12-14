@@ -46,7 +46,7 @@ public record WorkerRequest(
          */
         ResponseFormat responseFormat,
         /**
-         * Remaining time budget of the whole request in milliseconds, computed by Console right before sending (0.1.16).
+         * Remaining time budget of the whole request in milliseconds, computed by Console right before sending (0.1.15).
          * Null when unknown: an older Console, or a streaming request (Console does not send it for streams). A positive
          * value is the most the Worker should spend - use it to bound the runtime call. It does not account for the
          * network transfer time, and Console's own deadline stays the final limit. Zero or negative means the request has
@@ -59,7 +59,7 @@ public record WorkerRequest(
         tools = tools == null ? List.of() : List.copyOf(tools);
     }
 
-    /** The 0.1.8 - 0.1.15 canonical constructor (no {@code timeoutMillis}), kept for source / binary compatibility. */
+    /** The canonical constructor up to 0.1.14 (and of the first v0.1.15 tag), before {@code timeoutMillis}; kept for source / binary compatibility. */
     public WorkerRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, List<ToolDefinition> tools,
                          ToolChoice toolChoice, Boolean privateData, UUID teamUuid, UUID memberUuid, ResponseFormat responseFormat) {
         this(sessionId, messages, options, tools, toolChoice, privateData, teamUuid, memberUuid, responseFormat, null);

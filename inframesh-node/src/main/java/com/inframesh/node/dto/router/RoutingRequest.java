@@ -53,7 +53,7 @@ public record RoutingRequest(
          */
         ResponseFormat responseFormat,
         /**
-         * Remaining time budget of the whole request in milliseconds when Console sends this routing call (0.1.16) - the
+         * Remaining time budget of the whole request in milliseconds when Console sends this routing call (0.1.15) - the
          * Router should decide within it. Null when unknown (an older Console). Zero or negative means already expired: do
          * not route. Same rules as {@code WorkerRequest.timeoutMillis}; over OUTBOUND the SDK enforces it.
          */
@@ -66,7 +66,7 @@ public record RoutingRequest(
         dataRoutingPolicy = dataRoutingPolicy == null ? DataRoutingPolicy.AUTO : dataRoutingPolicy;
     }
 
-    /** The 0.1.8 - 0.1.15 canonical constructor (no {@code timeoutMillis}), kept for source / binary compatibility. */
+    /** The canonical constructor up to 0.1.14 (and of the first v0.1.15 tag), before {@code timeoutMillis}; kept for source / binary compatibility. */
     public RoutingRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, RoutingHints routing,
                           List<ToolDefinition> tools, ToolChoice toolChoice, List<WorkerCandidate> workers,
                           UUID teamUuid, UUID memberUuid, DataRoutingPolicy dataRoutingPolicy, ResponseFormat responseFormat) {

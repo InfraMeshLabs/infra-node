@@ -14,7 +14,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
-/** F-4 (0.1.16): {@code timeoutMillis} on WorkerRequest / RoutingRequest - wire and source / binary compatibility. */
+/** F-4 (0.1.15): {@code timeoutMillis} on WorkerRequest / RoutingRequest - wire and source / binary compatibility. */
 class RequestTimeoutProtocolTest {
 
     private static final JsonMapper JSON = JsonMapper.shared();
@@ -24,7 +24,7 @@ class RequestTimeoutProtocolTest {
         assertThat(JSON.readValue("{\"messages\":[]}", WorkerRequest.class).timeoutMillis()).isNull();
         assertThat(JSON.readValue("{\"messages\":[]}", RoutingRequest.class).timeoutMillis()).isNull();
 
-        // The 0.1.8 - 0.1.15 canonical signatures stay (consumers compiled against 0.1.15 link against them).
+        // The canonical signatures up to 0.1.14 (and of the first v0.1.15 tag) stay - consumers compiled against them still link.
         assertThatCode(() -> WorkerRequest.class.getConstructor(String.class, List.class, ChatOptions.class, List.class, ToolChoice.class,
                 Boolean.class, UUID.class, UUID.class, ResponseFormat.class)).doesNotThrowAnyException();
         assertThatCode(() -> RoutingRequest.class.getConstructor(String.class, List.class, ChatOptions.class, RoutingHints.class, List.class,

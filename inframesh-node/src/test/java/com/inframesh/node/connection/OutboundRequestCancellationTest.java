@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class OutboundRequestCancellationTest {
 
-    // Request deadline timers (0.1.16) - only requests carrying timeoutMillis use them.
+    // Request deadline timers (0.1.15) - only requests carrying timeoutMillis use them.
     private static final java.util.concurrent.ScheduledExecutorService TIMERS = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "test-request-deadline");
         thread.setDaemon(true);
@@ -98,7 +98,7 @@ class OutboundRequestCancellationTest {
         assertNoFinalWithin("req-1", 300); // nothing more for req-1 (no RESPONSE, no second ERROR)
     }
 
-    // ------------------------------------------------------------------ Request deadline (0.1.16, F-4)
+    // ------------------------------------------------------------------ Request deadline (0.1.15, F-4)
 
     private String workerFrame(String requestId, Long timeoutMillis) {
         WorkerRequest request = new WorkerRequest(null, List.of(ChatMessage.user("hi")), null, null, null, null, null, null, null, timeoutMillis);

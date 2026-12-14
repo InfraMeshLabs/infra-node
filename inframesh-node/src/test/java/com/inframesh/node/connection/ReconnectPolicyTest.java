@@ -12,10 +12,11 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** F-3 (0.1.16): classification of Console signals and the Retry-After rules. */
+/** F-3 (0.1.15): classification of Console signals and the Retry-After rules. */
 class ReconnectPolicyTest {
 
     private static final Instant NOW = Instant.parse("2026-12-14T00:00:00Z");
+    private static final Duration MAX = Duration.ofSeconds(30); // default reconnect.max-delay
 
     private static HttpHeaders retryAfter(String value) {
         return HttpHeaders.of(value == null ? Map.of() : Map.of("Retry-After", List.of(value)), (k, v) -> true);
@@ -60,16 +61,27 @@ class ReconnectPolicyTest {
     @Test
     void rateLimitedDelay_isAtLeastTheBackoff_andCappedAtTheLongDelay() {
         Duration longDelay = Duration.ofMinutes(5);
-        assertThat(ReconnectPolicy.rateLimitedMillis(800, null, longDelay)).as("invalid -> backoff").isEqualTo(800);
-        assertThat(ReconnectPolicy.rateLimitedMillis(800, 5_000L, longDelay)).as("Retry-After wins").isEqualTo(5_000);
-        assertThat(ReconnectPolicy.rateLimitedMillis(800, 0L, longDelay)).as("never shorter than the backoff").isEqualTo(800);
-        assertThat(ReconnectPolicy.rateLimitedMillis(800, Long.MAX_VALUE, longDelay)).as("capped").isEqualTo(longDelay.toMillis());
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, null, longDelay, MAX)).as("invalid -> backoff").isEqualTo(800);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, 5_000L, longDelay, MAX)).as("Retry-After wins").isEqualTo(5_000);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, 0L, longDelay, MAX)).as("never shorter than the backoff").isEqualTo(800);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, Long.MAX_VALUE, longDelay, MAX)).as("capped").isEqualTo(longDelay.toMillis());
     }
 
     @Test
     void credentialDelay_hasAtMostTenPercentJitter() {
         for (int i = 0; i < 1_000; i++) {
-            assertThat(ReconnectPolicy.credentialRetryMillis(Duration.ofMinutes(5))).isBetween(300_000L, 330_000L);
+            assertThat(ReconnectPolicy.credentialRetryMillis(Duration.ofMinutes(5), MAX)).isBetween(300_000L, 330_000L);
         }
+    }
+
+    @Test
+    void longDelay_isNeverShorterThanMaxDelay_andDefaultsWhenUnset() {
+        assertThat(ReconnectPolicy.longDelayMillis(Duration.ZERO, MAX)).as("zero").isEqualTo(30_000L);
+        assertThat(ReconnectPolicy.longDelayMillis(Duration.ofSeconds(-5), MAX)).as("negative").isEqualTo(30_000L);
+        assertThat(ReconnectPolicy.longDelayMillis(Duration.ofMillis(10), MAX)).as("below max-delay").isEqualTo(30_000L);
+        assertThat(ReconnectPolicy.longDelayMillis(null, MAX)).as("unset").isEqualTo(300_000L);
+        assertThat(ReconnectPolicy.longDelayMillis(Duration.ofMinutes(10), MAX)).isEqualTo(600_000L);
+        assertThat(ReconnectPolicy.credentialRetryMillis(Duration.ZERO, MAX)).isBetween(30_000L, 33_000L);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, Long.MAX_VALUE, Duration.ZERO, MAX)).as("Retry-After cap follows the floor").isEqualTo(30_000L);
     }
 }
