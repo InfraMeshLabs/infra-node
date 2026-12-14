@@ -66,16 +66,9 @@ class SessionIdProtocolTest {
                 List.of(ChatMessage.user("hi")),
                 new ChatOptions(0.5, 100, 1.0)
         );
-        WorkerRequest fiveArg = new WorkerRequest(
-                List.of(ChatMessage.user("hi")),
-                new ChatOptions(0.5, 100, 1.0),
-                List.of(),
-                null,
-                true
-        );
 
+        // The 5-argument (messages, options, tools, toolChoice, privateData) constructor was removed in 0.1.15.
         assertThat(twoArg.sessionId()).isNull();
-        assertThat(fiveArg.sessionId()).isNull();
     }
 
     @Test

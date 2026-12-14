@@ -645,8 +645,25 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
                     log.debug("Ignoring CANCEL during shutdown, requestId={}", envelope.requestId());
                 }
             }
+            if (envelope.type() == NodeMessageType.ERROR && envelope.requestId() == null) {
+                // An ERROR not tied to a request: the Console rejected something this node sent on its own - today a HEALTH
+                // (wire-protocol.md §4.9). Logged for the operator, once per rejected message (HEALTH repeats every health-interval).
+                JsonNode payload = envelope.payload();
+                log.warn("InfraMesh Console rejected a message from this node (usually HEALTH): code={}, message={}",
+                        printable(payload == null ? null : payload.path("code").asString(null)),
+                        printable(payload == null ? null : payload.path("message").asString(null)));
+            }
             dispatchToMessageHandlers(envelope);
         }
+    }
+
+    // Console-supplied text for a log line: control characters (including line breaks) replaced, length capped.
+    private static String printable(String text) {
+        if (text == null) {
+            return null;
+        }
+        String flat = text.replaceAll("\\p{Cntrl}", " ");
+        return flat.length() <= 200 ? flat : flat.substring(0, 200) + "...";
     }
 
     private void handleRequest(WebSocket webSocket, NodeEnvelope<JsonNode> envelope) {

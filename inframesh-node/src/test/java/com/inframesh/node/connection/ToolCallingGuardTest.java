@@ -33,7 +33,7 @@ class ToolCallingGuardTest {
             ChatMessage.toolResult("call_1", "sunny"));
 
     private static WorkerRequest request(List<ChatMessage> messages, List<ToolDefinition> tools, ToolChoice choice) {
-        return new WorkerRequest(messages, null, tools, choice, null);
+        return new WorkerRequest(null, messages, null, tools, choice, null, null, null, null);
     }
 
     private static WorkerRequest request(List<ToolDefinition> tools, ToolChoice choice) {

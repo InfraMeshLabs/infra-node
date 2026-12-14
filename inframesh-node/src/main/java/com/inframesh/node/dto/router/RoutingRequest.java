@@ -84,8 +84,4 @@ public record RoutingRequest(
     public RoutingRequest(List<ChatMessage> messages, ChatOptions options, RoutingHints routing, List<WorkerCandidate> workers) {
         this(null, messages, options, routing, List.of(), null, workers);
     }
-
-    public RoutingRequest(List<ChatMessage> messages, ChatOptions options, RoutingHints routing, List<ToolDefinition> tools, ToolChoice toolChoice) {
-        this(null, messages, options, routing, tools, toolChoice, List.of());
-    }
 }

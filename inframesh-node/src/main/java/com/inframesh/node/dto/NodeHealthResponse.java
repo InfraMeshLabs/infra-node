@@ -1,5 +1,6 @@
 package com.inframesh.node.dto;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.inframesh.node.enums.NodeStatus;
 
 import java.util.List;
@@ -17,6 +18,8 @@ import java.util.List;
  *                     {@link #CAPABILITY_REVISION}. See {@link #declaresToolCapabilities()}.
  */
 public record NodeHealthResponse(
+        // An unknown value reads as null: not UP - the receiver treats the node as unavailable (wire-protocol.md §7, since 0.1.15).
+        @JsonFormat(with = JsonFormat.Feature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
         NodeStatus status,
         SystemInfo system,
         RuntimeInfo runtime,

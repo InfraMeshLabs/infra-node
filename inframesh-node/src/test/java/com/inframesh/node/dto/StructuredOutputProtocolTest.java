@@ -182,14 +182,13 @@ class StructuredOutputProtocolTest {
         assertThat(absent.dataRoutingPolicy()).isEqualTo(DataRoutingPolicy.EXTERNAL_ALLOWED);
         assertThat(explicitNull.responseFormat()).isNull();
         assertThat(explicitNull.dataRoutingPolicy()).isEqualTo(DataRoutingPolicy.AUTO);
-        // Every existing public constructor still compiles and leaves the format out.
+        // Every remaining public constructor (the 5-argument tools one was removed in 0.1.15) leaves the format out.
         List<RoutingRequest> existing = List.of(
                 new RoutingRequest("s", List.of(), null, null, List.of(), null, List.of(), null, null, DataRoutingPolicy.AUTO),
                 new RoutingRequest("s", List.of(), null, null, List.of(), null, List.of(), null, null),
                 new RoutingRequest("s", List.of(), null, null, List.of(), null, List.of()),
                 new RoutingRequest(List.of(), null, null),
-                new RoutingRequest(List.of(), null, null, List.of()),
-                new RoutingRequest(List.of(), null, null, List.of(), null));
+                new RoutingRequest(List.of(), null, null, List.of()));
         assertThat(existing).allSatisfy(request -> assertThat(request.responseFormat()).isNull());
     }
 

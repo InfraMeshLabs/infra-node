@@ -13,7 +13,8 @@ on:
     - cron: '41 3 * * 1'
   workflow_dispatch:
   push:
-    branches: [dev, main]
+    # dev에서 검사한 의존성 변경은 main 반영 때 다시 검사하지 않는다(같은 내용). main은 주간 schedule이 검사한다(C10 2026-12-14).
+    branches: [dev]
     paths:
       - '**/build.gradle'
       - 'settings.gradle'
@@ -21,6 +22,11 @@ on:
       - 'gradle/**'
       - '.github/security-scan/**'
       - '.github/workflows/security-scan.yml'
+
+# 같은 Ref의 새 Commit이 오면 앞선 검증 Run을 취소한다(검증 전용 - Publish / 외부 상태 변경 없음). 취소 = 성공 아님.
+concurrency:
+  group: security-scan-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

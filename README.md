@@ -58,6 +58,8 @@ A Router is optional when Console uses a built-in routing strategy.
 
 `infra-node` acts as the common communication contract between InfraMesh components.
 
+The language-neutral wire format (DIRECT HTTP, OUTBOUND WebSocket, message fields, capabilities and compatibility rules) is described in [docs/wire-protocol.md](docs/wire-protocol.md) - a **DRAFT** for implementing a Node without this SDK; it is frozen together with the SDK `1.0` contract.
+
 ```text
 Common Protocol
 ├── Routing Protocol
@@ -466,7 +468,7 @@ covers `RoutingRequest.responseFormat` as well as the messages. It is unrelated 
 - OUTBOUND: the auto-configuration checks every `WorkerRequest` before your handler runs and answers an undeclared or
   malformed format with `ERROR` / `STREAM_ERROR` code `UNSUPPORTED_RESPONSE_FORMAT`. DIRECT: the SDK does not own your
   `/api/v1/invoke` / `/api/v1/stream` endpoints - call `ResponseFormatGuard.check(request, capabilities)` there.
-- An unknown name in `infra.node.capabilities` fails startup. Declaring a capability is a promise about your adapter;
+- An unknown name in `infra.node.capabilities` (from `0.1.15` also `inframesh.node.capabilities`) fails startup. Declaring a capability is a promise about your adapter;
   the SDK does not run or verify the runtime.
 - A Worker on `0.1.7` or older ignores `responseFormat` (the field is unknown to it) and would answer with plain text -
   this cannot be fixed from the Worker side, which is why Console must route by the reported capabilities.
@@ -769,7 +771,7 @@ CPU-only nodes are supported.
 
 ## Authentication
 
-Every inbound HTTP request to a node must carry the node API key (`infra.node.api-key`):
+Every inbound HTTP request to a node must carry the node API key (`infra.node.api-key`; from `0.1.15` also `inframesh.node.api-key` - see [Settings prefix](#settings-prefix-since-0115)):
 
 ```http
 X-Infra-Api-Key: <NODE_API_KEY>
@@ -783,7 +785,7 @@ Since `0.1.11` the check is **fail-closed** and identical on Servlet (Spring MVC
   for example an orchestrator probe. A pattern that would open the node API (`/api/**`) fails startup.
 - Ambiguous request paths are rejected with `400` whatever the key: percent-encoded ASCII characters, backslashes,
   `;` path parameters, empty or dot segments, control characters. Console never sends such paths.
-- Without `infra.node.api-key` every request is rejected with `401` (a warning is logged at startup).
+- Without an API key every request is rejected with `401` (a warning is logged at startup).
 - The key is compared in constant time and is never logged or echoed.
 - On Servlet, an internal `FORWARD` / `INCLUDE` is checked again on its target path, so a public path cannot hand a
   request on to a protected handler.
@@ -798,6 +800,25 @@ infra:
     public-paths:            # optional
       - /actuator/health
 ```
+
+### Settings prefix (since `0.1.15`)
+
+The examples in this README use `infra.node.*` because it works with the published `0.1.14` and with `0.1.15`. With `0.1.15`
+or later, prefer `inframesh.node.*`:
+
+From `0.1.15`, `api-key`, `capabilities` and `public-paths` have the standard prefix `inframesh.node.*` (the same prefix as the OUTBOUND
+connection settings). The earlier `infra.node.*` keys keep working as an alias; removing the alias is not planned before `2.0`.
+Each key is resolved on its own:
+
+1. `inframesh.node.<key>` is used when it is set in any property source - **also when it is set to an empty value**
+   (an empty `api-key` means no key: every request gets `401`; it does not fall back to the alias).
+2. Otherwise `infra.node.<key>`.
+3. Otherwise the default (no key, no capabilities, no public paths).
+
+If both are set to different values the standard key wins and a WARN names the two keys (never the values). This is decided
+per key before property-source precedence: an `inframesh.node.api-key` in `application.yml` wins over an `INFRA_NODE_API_KEY`
+environment variable. Environment variables bind as usual: `INFRAMESH_NODE_API_KEY`, `INFRAMESH_NODE_CAPABILITIES_0`, ... and the
+old `INFRA_NODE_*` names.
 
 Upgrading from `0.1.10` or earlier: any endpoint that was served without the key now needs the key or an explicit
 `public-paths` entry. See the `0.1.11` release notes and the security advisory.
@@ -814,7 +835,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.13'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.14'
 }
 ```
 
@@ -824,7 +845,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.13</version>
+    <version>0.1.14</version>
 </dependency>
 ```
 
@@ -834,7 +855,7 @@ The SDK brings Jackson 3 (`tools.jackson.core:jackson-databind`, an `api` depend
 modules as ordinary versioned dependencies - it does not force versions on your build (no enforced
 platform, no resolution strategy). `0.1.13` and earlier publish `jackson-databind` / `jackson-core` 3.1.5,
 which has known HIGH advisories (for example GHSA-cxp5-3px4-pw24, GHSA-7hhh-6rmp-j9qf, GHSA-p6pp-m3f8-5c89).
-A security patch release `0.1.14` (Jackson 3.1.8) is in preparation and not published yet.
+`0.1.14` publishes Jackson 3.1.8 (security patch release).
 
 Which Jackson your application actually runs depends on how your build manages versions, with any SDK release:
 
@@ -892,6 +913,19 @@ allprojects {
 Do not add a plain `mavenLocal()` to a project's repositories: any artifact in `~/.m2` with the
 same coordinates would then be used instead of the one on Maven Central.
 
+The init script only applies when the consumer asks for the same version as the local build. To try an
+unreleased SDK (for example `0.1.15`) in a project that still declares the published version, use a Gradle
+composite build instead - it replaces `io.github.inframeshai:inframesh-node` whatever version is declared,
+without changing the project:
+
+```bash
+# from infra-console/backend, infra-router or infra-worker (sibling checkouts)
+./gradlew --include-build ../../infra-node build      # infra-console/backend
+./gradlew --include-build ../infra-node build         # infra-router, infra-worker
+```
+
+`./gradlew dependencyInsight --dependency inframesh-node` then shows `project :infra-node:inframesh-node`.
+
 ## Requirements
 
 - Java 17 or later
@@ -908,9 +942,99 @@ guaranteed. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
 
 `infra-node` follows semantic versioning.
 
+### `0.1.15` (in development - not published to Maven Central yet)
+
+The installation examples above stay on the published `0.1.14` until `0.1.15` is released. Changes:
+
+- **Breaking (source and binary): two convenience constructors removed** - `RoutingRequest(List<ChatMessage>, ChatOptions,
+  RoutingHints, List<ToolDefinition>, ToolChoice)` and `WorkerRequest(List<ChatMessage>, ChatOptions, List<ToolDefinition>,
+  ToolChoice, Boolean)`. Code using them must switch to another constructor (for example the canonical one) and be recompiled;
+  an application compiled against `0.1.14` that calls them fails at runtime with `NoSuchMethodError`. Every other constructor,
+  every record component and the JSON on the wire are unchanged.
+- Unknown values in three reply / status fields are read as `null` instead of failing the message: `finishReason`
+  (`ChatResponse`, `ChatStreamResponse`), `status` (`NodeHealthResponse` - `null` is never `UP`) and `executionLocation`
+  (`ModelInfo` - `null` is "unknown, not local"). Fields that decide what a request does or who may do it - `role`,
+  `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `nodeType` - still reject unknown values. Only these
+  per-field rules changed; no mapper setting was relaxed. A receiver on `0.1.14` or older still rejects unknown values.
+- Settings prefix `inframesh.node.*` for `api-key`, `capabilities`, `public-paths` with `infra.node.*` as an alias
+  ([Settings prefix](#settings-prefix-since-0115)).
+- `org.reactivestreams:reactive-streams` is now an `api` dependency, so implementing `NodeStreamRequestHandler` (which returns
+  a `Publisher`) compiles without Reactor on the classpath.
+- An `ERROR` from Console that belongs to no request (Console rejected a `HEALTH`) is logged as a WARN with its code and
+  message (control characters removed, length capped) instead of only at debug level. It repeats with each rejected health
+  report.
+- Wire format, message types, capability names and `capabilityRevision` (2) are unchanged.
+
+### Compatibility policy (`1.x`, contract frozen)
+
+The content of this policy and of the [wire protocol](docs/wire-protocol.md) was **frozen on 2026-12-14** as the SDK 1.0
+contract. It applies to `1.0.0` and every later `1.x` release. Freezing the contract is not a release: no `1.0.0` (or
+release-candidate) artifact has been published or verified yet, and the next published version is planned to be `0.1.15`.
+`0.x` releases are not bound by it.
+
+**Version numbers.** The SDK follows [Semantic Versioning](https://semver.org/). Three version numbers are kept apart and
+change independently: the SDK artifact version (this library - never sent on the wire), the wire protocol version (`v1` in
+the paths) and the capability revision (`capabilityRevision`, currently `2`) - see
+[docs/wire-protocol.md](docs/wire-protocol.md#2-versions).
+
+| Release | May contain |
+| --- | --- |
+| MAJOR (`2.0`) | Incompatible changes to the public API or the wire contract, removal of deprecated API |
+| MINOR (`1.x`) | Compatible additions: new types, methods, optional fields, capabilities, error codes |
+| PATCH (`1.x.y`) | Fixes that keep the public API and the wire contract |
+
+**Public API** (covered by this policy):
+
+| Area | Types / keys |
+| --- | --- |
+| Worker messages | `WorkerRequest`, `ChatMessage`, `ChatOptions`, `ChatResponse`, `ChatStreamResponse`, `ToolCall`, `ToolCallDelta`, `ToolChoice`, `ToolDefinition`, `Usage`, `ResponseFormat` (with `Type`, `JsonSchema`) |
+| Router messages | `RoutingRequest`, `RoutingHints`, `RoutingResponse`, `WorkerCandidate`, `ModelInfo` |
+| Health | `NodeHealthResponse` (with its nested `SystemInfo`, `RuntimeInfo`, `CpuInfo`, `MemoryInfo`, `GpuInfo`), `ActiveRequestCounter` |
+| Wire records and enums | `NodeEnvelope`, `NodeError`, `NodeRegistrationRequest`, `NodeRegistrationResponse`, the enums in `com.inframesh.node.enums` (see the wire rules for adding values) |
+| Extension points | `NodeRequestHandler`, `NodeStreamRequestHandler`, `NodeErrorCarrier`, `NodeRequestException`, `ResponseFormatGuard`, `ToolCallingGuard`, `NodeEndpoints` |
+| Settings keys | `inframesh.node.api-key` / `capabilities` / `public-paths` (alias `infra.node.*`), `inframesh.node.connection-mode` / `console-url` / `node-id` / `credential`, `inframesh.node.outbound.heartbeat-interval` / `health-interval` / `response-timeout` / `reconnect.initial-delay` / `reconnect.max-delay` |
+
+**Experimental** (may change in a minor release): `NodeMessageHandler`, `OutboundNodeConnection`, `DirectRouteCancelResponse`,
+`NodeHeartbeat`, `NodeStreamChunk`, `NodeStreamComplete` (their JSON is part of the wire contract; the Java types are not).
+
+**Internal** (no compatibility promise, even when the class is `public`): `WebSocketOutboundNodeConnection`, everything in the
+`com.inframesh.node.autoconfigure`, `.collector`, `.filter`, `.router` and `.service` packages, `HealthCheckController`, `NodeProperties`,
+`NodeConnectionProperties`, `NodeConnectionState`. Configure them through the settings keys above, not through the classes.
+
+**Three kinds of compatibility** are judged separately for every change:
+
+- **Source** - code written against the SDK still compiles.
+- **Binary** - code compiled against an older `1.x` still links and runs without recompiling.
+- **Wire** - JSON requests and responses and the DIRECT / OUTBOUND messages from the other version are still handled (rules in
+  [docs/wire-protocol.md](docs/wire-protocol.md#8-compatibility-rules)).
+
+A change can be compatible on the wire but not in Java, so Java API compatibility and JSON wire compatibility are reviewed
+separately. The records are Java records: adding a component changes the canonical constructor (and record patterns), so a new
+optional JSON field is **not** automatically source or binary compatible. Within `1.x`:
+
+- Every public constructor and method signature of the public API that was released in any `1.x` version is kept - not only the
+  previous canonical constructor. A new record component therefore comes with constructors that keep every earlier signature.
+- Interfaces you implement (`NodeRequestHandler`, `NodeStreamRequestHandler`, ...) do not gain abstract methods. A new `default`
+  method is not assumed to be compatible just because it is `default`: it is checked for source conflicts (a method of the same
+  signature in an implementing class, or two interfaces with conflicting defaults) and for unchanged behaviour of existing
+  implementations before it is added.
+- The meaning, unit and `null` rules of existing fields, error codes and capabilities do not change.
+
+**Deprecation.** Public API that is to be removed is first marked `@Deprecated` and stays available (and working) for the rest
+of `1.x`; it is removed no earlier than `2.0`. Settings aliases (`infra.node.*`) follow the same rule.
+
+**Security exception.** A fix for a security problem may break compatibility within `1.x` when there is no compatible fix. Such
+a change is listed in the release notes with the affected versions and the reason, and announced in a security advisory (as
+for the fail-closed API key check in `0.1.11`).
+
+Changes before `1.0.0` are not bound by this policy - for example the two constructors removed in `0.1.15` above. No support
+period or end-of-life date has been set for `1.x`; see [SECURITY.md](SECURITY.md) for which versions receive security fixes.
+
 The `0.x` release line represents the active development phase of the SDK. Public APIs and protocol contracts may change before `1.0.0`.
 
 Console, Router, and Worker should use compatible `infra-node` versions because the SDK defines their shared communication contracts.
+
+The SDK version is not sent on the wire; feature support is decided by declared capabilities and `capabilityRevision` (see [docs/wire-protocol.md](docs/wire-protocol.md#2-versions)).
 
 ## Related Projects
 
@@ -925,6 +1049,10 @@ Console, Router, and Worker should use compatible `infra-node` versions because 
 `infra-node` is currently under active development.
 
 APIs and protocol contracts may change before the first stable `1.0.0` release.
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md). Do not open public issues with vulnerability details.
 
 ## License
 

@@ -72,12 +72,13 @@ class ToolCallingProtocolTest {
 
         ToolDefinition readFile = new ToolDefinition("read_file", "Read a file", schema);
 
-        RoutingRequest request = new RoutingRequest(
+        RoutingRequest request = new RoutingRequest(null,
                 List.of(ChatMessage.user("read src/Main.java")),
                 new ChatOptions(0.2, 512, null),
                 new RoutingHints("gpt-oss", null),
                 List.of(readFile),
-                ToolChoice.AUTO
+                ToolChoice.AUTO,
+                List.of(), null, null, null, null
         );
 
         String json = mapper.writeValueAsString(request);
