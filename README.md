@@ -993,6 +993,10 @@ The SDK version is not sent on the wire; feature support is decided by declared 
 
 APIs and protocol contracts may change before the first stable `1.0.0` release.
 
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md). Do not open public issues with vulnerability details.
+
 ## License
 
 Apache License 2.0
