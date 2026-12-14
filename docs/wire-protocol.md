@@ -1,13 +1,13 @@
 # InfraMesh Node Wire Protocol
 
-**Status: RELEASE-CANDIDATE DRAFT - content settled, not frozen** (2026-12-13; reviewed against the code 2026-12-14). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15` (in development) and is the proposed SDK 1.0 wire contract. It is **not frozen yet**: the freeze needs the maintainers' approval and the released artifacts to be verified, so it may still change before `1.0.0`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-for-1x---release-candidate-draft-not-frozen-yet).
+**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15` (in development). Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
 
 Each rule carries one of these labels:
 
 | Label | Meaning |
 |---|---|
 | **[CURRENT]** | What the Console and the Java SDK actually do today (checked against the code). The published SDK is `0.1.14`; where `0.1.15` (in development) behaves differently, the rule says so. Where a rule says "Console (S3a)" / "(S3b)", it applies to Console versions that include those changes; older Consoles behave as noted. |
-| **[PLANNED 1.0]** | A change that is designed and expected before SDK 1.0. Not implemented yet - do not rely on it. |
+| **[PLANNED 1.0]** | A commitment of the frozen 1.0 contract (for example "all three DIRECT paths stay"). Where it describes behaviour, that behaviour is already what the current code does. |
 | **[1.x CANDIDATE]** | A possible compatible extension after 1.0. Not designed in detail, not implemented. |
 
 Anything not described here is not part of the protocol. In particular: there is **no Router streaming**, no protocol version negotiation, and no field or message reserved for future features beyond the unused enum values listed in [Message types](#43-message-types).
@@ -428,7 +428,7 @@ For Node implementers, within wire protocol v1:
 - Declare capabilities honestly and refuse features you have not declared.
 - Do not send reserved message types or values the Console cannot know.
 
-What may change within v1 (1.x, when frozen): new optional fields, new error codes, new capabilities, new message types and enum values that are only used with peers that declared support. What is not allowed within v1: removing or renaming fields, making an optional field required, changing the meaning or unit of a field, an error code or a capability.
+What may change within v1 (1.x): new optional fields, new error codes, new capabilities, new message types and enum values that are only used with peers that declared support. What is not allowed within v1: removing or renaming fields, making an optional field required, changing the meaning or unit of a field, an error code or a capability.
 
 **[1.x CANDIDATE]** extensions under consideration (none designed or implemented): a stream flag in `RoutingRequest`; passing the request deadline to Nodes; `queueSize`; stopping Runtime work on cancel; aligning DIRECT error bodies with `NodeError`; reconnect policy by close code.
 

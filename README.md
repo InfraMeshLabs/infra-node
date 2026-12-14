@@ -965,10 +965,12 @@ The installation examples above stay on the published `0.1.14` until `0.1.15` is
   report.
 - Wire format, message types, capability names and `capabilityRevision` (2) are unchanged.
 
-### Compatibility policy (for `1.x` - release-candidate draft, not frozen yet)
+### Compatibility policy (`1.x`, contract frozen)
 
-This policy applies from `1.0.0`. It is the contract proposed for the SDK 1.0 release candidate; it becomes binding only
-when the contract is frozen and `1.0.0` is released. Until then (`0.x`) public APIs and protocol contracts may still change.
+The content of this policy and of the [wire protocol](docs/wire-protocol.md) was **frozen on 2026-12-14** as the SDK 1.0
+contract. It applies to `1.0.0` and every later `1.x` release. Freezing the contract is not a release: no `1.0.0` (or
+release-candidate) artifact has been published or verified yet, and the next published version is planned to be `0.1.15`.
+`0.x` releases are not bound by it.
 
 **Version numbers.** The SDK follows [Semantic Versioning](https://semver.org/). Three version numbers are kept apart and
 change independently: the SDK artifact version (this library - never sent on the wire), the wire protocol version (`v1` in
@@ -1006,11 +1008,17 @@ the paths) and the capability revision (`capabilityRevision`, currently `2`) - s
 - **Wire** - JSON requests and responses and the DIRECT / OUTBOUND messages from the other version are still handled (rules in
   [docs/wire-protocol.md](docs/wire-protocol.md#8-compatibility-rules)).
 
-A change can be compatible on the wire but not in Java. The records are Java records: adding a component changes the canonical
-constructor (and record patterns), so a new optional JSON field is **not** automatically source or binary compatible. Within
-`1.x` a new component is added only together with a constructor that keeps the previous canonical signature. Interfaces you
-implement (`NodeRequestHandler`, `NodeStreamRequestHandler`, ...) only gain `default` methods. The meaning, unit and `null`
-rules of existing fields, error codes and capabilities do not change within `1.x`.
+A change can be compatible on the wire but not in Java, so Java API compatibility and JSON wire compatibility are reviewed
+separately. The records are Java records: adding a component changes the canonical constructor (and record patterns), so a new
+optional JSON field is **not** automatically source or binary compatible. Within `1.x`:
+
+- Every public constructor and method signature of the public API that was released in any `1.x` version is kept - not only the
+  previous canonical constructor. A new record component therefore comes with constructors that keep every earlier signature.
+- Interfaces you implement (`NodeRequestHandler`, `NodeStreamRequestHandler`, ...) do not gain abstract methods. A new `default`
+  method is not assumed to be compatible just because it is `default`: it is checked for source conflicts (a method of the same
+  signature in an implementing class, or two interfaces with conflicting defaults) and for unchanged behaviour of existing
+  implementations before it is added.
+- The meaning, unit and `null` rules of existing fields, error codes and capabilities do not change.
 
 **Deprecation.** Public API that is to be removed is first marked `@Deprecated` and stays available (and working) for the rest
 of `1.x`; it is removed no earlier than `2.0`. Settings aliases (`infra.node.*`) follow the same rule.
