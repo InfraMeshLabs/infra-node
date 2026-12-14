@@ -103,6 +103,7 @@ All bodies are `application/json` (UTF-8) unless stated.
 - Success: `200` with the response object. The Console waits at most `request-timeout` (default 60 s) or the request's remaining deadline, whichever is shorter.
 - The Console does **not read error bodies from Workers**; it maps by status: `401`/`403` → `WORKER_AUTHENTICATION_FAILED`, any other non-2xx → `WORKER_RESPONSE_ERROR`; connection failures → `WORKER_CONNECTION_FAILED`. A Node SHOULD still return a `NodeError` body (§5.9) - the Java examples return `400` + `{"code":"MALFORMED_PAYLOAD",...}` for unreadable requests.
 - **Routers**: a `422` with a JSON body is read for `code` and `message`. The codes `PRIVATE_DATA_NO_LOCAL_WORKER`, `SENSITIVE_DATA_NO_LOCAL_WORKER`, `INTERNAL_ONLY_NO_LOCAL_WORKER` and `SENSITIVITY_UNVERIFIED_NO_LOCAL_WORKER` are passed to the client as refusals; anything else becomes a Router error. Router timeout: the Router's configured `requestTimeoutMillis` (default 30 s), capped by the request deadline.
+- **Request deadline** **[0.1.15 - unpublished]**: a Node that applies `timeoutMillis` (§5.3) over DIRECT answers an expired or used-up request with a non-2xx status - the Java Worker / Router examples use `504` - and no new error code. A failure the Console observes after its own wait for that call (the same budget) is classified as the Console's timeout (`WORKER_REQUEST_TIMEOUT` / `ROUTER_REQUEST_TIMEOUT`, or `INFERENCE_DEADLINE_EXCEEDED` when the request deadline was the shorter limit), not as a Node error - Console.
 - **Router cancel**: only for Routers that declare `DIRECT_ROUTE_CANCEL`. The Console then sends a fresh UUID in `X-Infra-Route-Call-Id` with every route call; if the call times out or the client goes away, it sends one `POST /api/v1/route/cancel` with the same header (2 s limit, result not awaited). A Node answers `400` for a missing / invalid header. The Java SDK answers `409` to a route call whose id is already running or already cancelled.
 
 ## 4. OUTBOUND (WebSocket)
@@ -434,7 +435,7 @@ For Node implementers, within wire protocol v1:
 
 What may change within v1 (1.x): new optional fields, new error codes, new capabilities, new message types and enum values that are only used with peers that declared support. What is not allowed within v1: removing or renaming fields, making an optional field required, changing the meaning or unit of a field, an error code or a capability.
 
-**[1.x CANDIDATE]** extensions under consideration (none designed or implemented): a stream flag in `RoutingRequest`; passing the request deadline to Nodes; `queueSize`; stopping Runtime work on cancel; aligning DIRECT error bodies with `NodeError`; reconnect policy by close code.
+**[1.x CANDIDATE]** extensions under consideration (none designed or implemented): a stream flag in `RoutingRequest`; `queueSize`; stopping Runtime work on cancel; aligning DIRECT error bodies with `NodeError`. (Passing the request deadline to Nodes - `timeoutMillis`, §5.3 - and the reconnect policy by close code moved into **[0.1.15 - unpublished]**.)
 
 ## 9. Not covered / not verified
 

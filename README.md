@@ -1024,7 +1024,7 @@ ships as `0.1.15`. Changes:
 - **Behavioral: reconnect by Console signal** - credential rejections retry every 5 minutes instead of on the short backoff,
   `4000` (replaced) stops reconnecting, `429` honors `Retry-After` ([table](#reconnect-by-console-signal-since-0115)).
   New setting `inframesh.node.outbound.reconnect.credential-failure-delay` (a value below `reconnect.max-delay`, including
-  zero or negative, is raised to `max-delay`; unset = 5 minutes).
+  zero or negative, is raised to `max-delay`; unset = 5 minutes; a huge value saturates instead of overflowing).
 - A late close / error of an older connection no longer schedules a second reconnect while a reconnect handshake is in flight.
 - Wire format, message types, capability names, error codes and `capabilityRevision` (2) are unchanged (`timeoutMillis` is an
   added optional field).
