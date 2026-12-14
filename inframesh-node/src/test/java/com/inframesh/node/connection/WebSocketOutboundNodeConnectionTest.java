@@ -207,20 +207,61 @@ class WebSocketOutboundNodeConnectionTest {
         Map<String, String> firstHandshake = server.awaitHandshakeHeaders(5);
         assertThat(firstHandshake).isNotNull();
 
-        // Drain the pre-drop heartbeat so the assertions below only see the reconnect's own
-        // handshake and heartbeat.
-        server.awaitTextFrame(1);
         server.dropCurrentConnection();
 
-        awaitState(NodeConnectionState.CONNECTED);
+        // Stage 1 - the client noticed the drop and reconnected: the reconnect handshake is the signal. (Waiting for CONNECTED
+        // here proved nothing - the state is still CONNECTED until the drop is noticed, so a missed drop and a missing reconnect
+        // looked the same.) On failure the state tells which one it was.
         Map<String, String> reconnectHandshake = server.awaitHandshakeHeaders(5);
-        assertThat(reconnectHandshake).isNotNull();
+        assertThat(reconnectHandshake)
+                .as("reconnect handshake (state=%s, reconnectAttempts=%s - CONNECTED means the drop was not noticed)",
+                        connection.currentState(), connection.reconnectAttempts())
+                .isNotNull();
         // Same identity on reconnect - never re-registers.
         assertThat(reconnectHandshake.get("X-Infra-Node-Id")).isEqualTo(firstHandshake.get("X-Infra-Node-Id"));
         assertThat(reconnectHandshake.get("X-Infra-Node-Credential")).isEqualTo(firstHandshake.get("X-Infra-Node-Credential"));
-        assertThat(server.awaitTextFrame(5)).contains("\"type\":\"HEARTBEAT\"");
-        // A successful connect resets the backoff.
-        assertThat(connection.reconnectAttempts()).isZero();
+
+        // Stage 2 - the new connection becomes active, and only frames sent after that count: anything queued from the dropped
+        // connection is discarded so it cannot satisfy the heartbeat check.
+        awaitState(NodeConnectionState.CONNECTED);
+        server.clearTextFrames();
+        awaitFrameContaining("\"type\":\"HEARTBEAT\"");
+        // Stage 3 - a successful connect resets the backoff (wait for it rather than reading it at one instant).
+        awaitValue(connection::reconnectAttempts, 0);
+    }
+
+    @Test
+    void lateEventFromDroppedConnection_whileReconnectHandshakeInFlight_doesNotScheduleAnotherReconnect() throws Exception {
+        // A Console that accepts TCP but never answers the upgrade keeps the handshake in flight - the window in which there is
+        // no current WebSocket. A late close / error of an older connection arriving then must not schedule a second
+        // reconnect (which would later open a duplicate connection next to the one being established).
+        try (ServerSocket blackHole = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread acceptor = new Thread(() -> {
+                try {
+                    while (!blackHole.isClosed()) {
+                        blackHole.accept();
+                    }
+                } catch (IOException ignored) {
+                    // closed at the end of the test
+                }
+            }, "black-hole-console");
+            acceptor.setDaemon(true);
+            acceptor.start();
+            connection = newConnection(options("http://127.0.0.1:" + blackHole.getLocalPort())
+                    .reconnect(Duration.ofMillis(50), Duration.ofMillis(200)));
+            connection.connect();
+            Thread.sleep(200); // let the handshake start; it never completes
+            int attemptsBefore = connection.reconnectAttempts();
+            NodeConnectionState stateBefore = connection.currentState();
+
+            WebSocket dropped = (WebSocket) java.lang.reflect.Proxy.newProxyInstance(WebSocket.class.getClassLoader(), new Class<?>[]{WebSocket.class},
+                    (proxy, method, args) -> method.getName().equals("hashCode") ? 1 : method.getName().equals("equals") ? proxy == args[0] : null);
+            connection.handleDisconnected(dropped);
+
+            assertThat(connection.reconnectAttempts()).as("no reconnect scheduled for a stale connection's event").isEqualTo(attemptsBefore);
+            assertThat(connection.currentState()).isEqualTo(stateBefore);
+            acceptor.interrupt();
+        }
     }
 
     // ------------------------------------------------------------------

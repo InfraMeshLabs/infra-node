@@ -330,12 +330,15 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
      *
      * onClose, onError and a failed handshake can all report the same loss, possibly at once;
      * scheduleReconnect's CAS guard ensures only one reconnect task results, and the losers leave
-     * the winner's RECONNECTING state alone. An event from an already-replaced connection
-     * ({@code source} is not the current socket) is ignored so it cannot tear down the live one.
+     * the winner's RECONNECTING state alone. An event from a connection that is not the current
+     * one ({@code source} is not the current socket - including while a reconnect handshake is in
+     * flight and there is no current socket) is ignored: it cannot tear down the live connection or
+     * schedule a second reconnect next to the one in progress. Only the current socket's loss, or a
+     * failed handshake ({@code source == null}), is handled.
      */
     void handleDisconnected(WebSocket source) {
         WebSocket current = this.webSocket;
-        if (source != null && current != null && current != source) {
+        if (source != null && source != current) {
             log.debug("Ignoring disconnect event from a replaced connection");
             return;
         }

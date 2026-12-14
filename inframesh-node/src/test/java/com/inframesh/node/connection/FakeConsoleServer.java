@@ -238,6 +238,11 @@ final class FakeConsoleServer implements AutoCloseable {
         return closeFrames.get();
     }
 
+    /** Forgets text frames received so far - frames sent on a connection that is already gone must not satisfy a later wait. */
+    void clearTextFrames() {
+        receivedTextFrames.clear();
+    }
+
     void dropCurrentConnection() throws IOException {
         Socket socket = currentSocket;
         if (socket != null) {
