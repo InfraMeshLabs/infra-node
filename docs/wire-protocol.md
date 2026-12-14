@@ -223,9 +223,9 @@ The Java SDK also sends WebSocket pings and reconnects if it receives nothing at
 
 When a connection closes, every request still waiting on it fails on the Console (`WORKER_CONNECTION_FAILED`); streams are not retried. The Console keeps the Worker's capacity for a non-streaming request whose reply never arrived until the Worker reports the end (a late `RESPONSE` / `ERROR`) or a grace period expires (Console-internal policy, default 300 s).
 
-**[CURRENT, up to 0.1.15]** The Java SDK reconnects after any close, with random backoff between 1 s and min(1 s × 2ⁿ, 30 s), resetting after a successful connect. It does not distinguish close codes (it also retries after `401` / `4002` / `4003`).
+**[CURRENT, up to 0.1.14]** The Java SDK reconnects after any close, with random backoff between 1 s and min(1 s × 2ⁿ, 30 s), resetting after a successful connect. It does not distinguish close codes (it also retries after `401` / `4002` / `4003`).
 
-**[0.1.16 CANDIDATE]** The Java SDK distinguishes the signal (client behaviour only - no message or code changes): `4002` / `4003` / handshake `401` retry only after a long delay (default 5 min + 0-10% jitter); `4000` stops reconnecting (another process holds the Node identity); handshake `429` waits at least a valid `Retry-After` (seconds or HTTP date, capped at the long delay, never below the backoff); `4004`, handshake `503` and everything else keep the backoff. Only the current connection's close counts - a late close of an older connection is ignored.
+**[0.1.15 - unpublished]** The Java SDK distinguishes the signal (client behaviour only - no message or code changes): `4002` / `4003` / handshake `401` retry only after a long delay (default 5 min + 0-10% jitter); `4000` stops reconnecting (another process holds the Node identity); handshake `429` waits at least a valid `Retry-After` (seconds or HTTP date, capped at the long delay, never below the backoff); `4004`, handshake `503` and everything else keep the backoff. Only the current connection's close counts - a late close of an older connection is ignored.
 
 ### 4.9 Errors sent by the Console
 
@@ -282,7 +282,7 @@ When a connection closes, every request still waiting on it fails on the Console
 | `privateData` | boolean | see §5.1; `true` = the request must stay on local execution |
 | `teamUuid`, `memberUuid` | string (UUID) \| null | Who the request is for, taken from the client's authentication by the Console. **Not credentials** - never use them to authenticate or authorize anything. |
 | `responseFormat` | `ResponseFormat` \| null | §5.4 |
-| `timeoutMillis` | integer \| null | **[0.1.16 CANDIDATE]** Remaining time budget of the whole client request in milliseconds, computed by the Console right before sending; `null` / missing = unknown (older Console, or a streaming request). Positive = the most the Node should spend; `0` or negative = already expired, do not run. Not a clock time (no clock-skew dependence); does not include the network transfer time. The Console's own deadline remains the final limit. Receivers that do not know the field ignore it. |
+| `timeoutMillis` | integer \| null | **[0.1.15 - unpublished]** Remaining time budget of the whole client request in milliseconds, computed by the Console right before sending; `null` / missing = unknown (older Console, or a streaming request). Positive = the most the Node should spend; `0` or negative = already expired, do not run. Not a clock time (no clock-skew dependence); does not include the network transfer time. The Console's own deadline remains the final limit. Receivers that do not know the field ignore it. |
 
 There is no "stream" flag: streaming is chosen by the path (DIRECT) or message type (OUTBOUND).
 
@@ -316,7 +316,7 @@ A Worker MUST refuse a format it cannot honour rather than ignore it (DIRECT: an
 | `workers` | The candidates the Router may choose from (§5.6). Only these. |
 | `dataRoutingPolicy` | `AUTO` \| `INTERNAL_ONLY` \| `EXTERNAL_ALLOWED` (team setting; missing = `AUTO`). A Router MUST NOT pick a Worker the policy forbids; it refuses instead (§3.5). |
 | `responseFormat` | Only sent to Routers that declare `ROUTING_RESPONSE_SCHEMA_SENSITIVITY`; otherwise `null`. |
-| `timeoutMillis` | **[0.1.16 CANDIDATE]** As in `WorkerRequest` (§5.3): the Router should decide within it. |
+| `timeoutMillis` | **[0.1.15 - unpublished]** As in `WorkerRequest` (§5.3): the Router should decide within it. |
 
 `RoutingResponse` = `{"workerId": integer}`. The Console checks the answer: `null` / missing `workerId` → Router error; a `workerId` not in `workers`, or a non-local Worker for a `privateData` request → the request fails (`WORKER_NOT_AVAILABLE`). The Console then sends the request to that Worker itself; there is no fallback to another Router or strategy.
 

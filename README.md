@@ -368,7 +368,7 @@ inframesh:
       reconnect:
         initial-delay: 1s                      # default 1s
         max-delay: 30s                         # default 30s
-        credential-failure-delay: 5m           # default 5m (since 0.1.16) - retry delay after a rejected credential (4002 / 4003 / 401)
+        credential-failure-delay: 5m           # default 5m (since 0.1.15) - retry delay after a rejected credential (4002 / 4003 / 401); never below max-delay
 ```
 
 ### Serving requests
@@ -618,7 +618,7 @@ infra:
 - The header is ignored by a Router without the capability, and a request without it (an older Console) is served untracked, exactly
   as before. OUTBOUND keeps its own `CANCEL` message; this contract is DIRECT only and means nothing on a Worker.
 
-### Request deadline (since `0.1.16`)
+### Request deadline (since `0.1.15`)
 
 `WorkerRequest.timeoutMillis` and `RoutingRequest.timeoutMillis` carry the remaining time budget of the whole client request,
 in milliseconds, computed by Console right before it sends the request (a reselection or retry does not reset it - the value
@@ -713,11 +713,11 @@ To send an envelope yourself, inject `OutboundNodeConnection` (`connect`, `disco
 | Lifecycle | Spring `SmartLifecycle`: connects when the context starts. A connection failure never fails startup — it is logged and retried. |
 | Heartbeat | `NodeEnvelope<NodeHeartbeat>` every `heartbeat-interval` while connected; stopped on disconnect, restarted after reconnect. |
 | Response detection (since `0.1.13`) | Each heartbeat also sends a standard WebSocket Ping (Console's servlet container answers with a Pong; no new InfraMesh message). If no frame at all (Pong, Ping or message) arrives for `response-timeout` (default 30s, `0` disables), the connection is aborted and the normal reconnect runs - same `nodeId` / `credential`, in-flight requests on it are cancelled as on any disconnect. Detects a Console that keeps the TCP connection open but no longer runs (paused process, an Active-Passive Console that lost its role). Detection takes up to `response-timeout + heartbeat-interval`. A proxy in between must pass Ping / Pong frames (TCP / HTTP Upgrade proxies do; a proxy that answers Pings itself would hide a stopped Console). A Pong only shows that the Console process answers - not that it can serve requests or holds the active role (Console enforces that itself by rejecting or closing connections). Works with any Console version. |
-| Reconnect | Exponential backoff with full jitter: attempt `n` waits a random delay in `[initial-delay, min(initial-delay × 2ⁿ, max-delay)]`. Same `nodeId`/`credential`; never re-registers. Concurrent close/error/handshake-failure events schedule a single reconnect. A successful connect resets the backoff. Since `0.1.16` the delay depends on Console's signal - see the table below. |
+| Reconnect | Exponential backoff with full jitter: attempt `n` waits a random delay in `[initial-delay, min(initial-delay × 2ⁿ, max-delay)]`. Same `nodeId`/`credential`; never re-registers. Concurrent close/error/handshake-failure events schedule a single reconnect. A successful connect resets the backoff. Since `0.1.15` the delay depends on Console's signal - see the table below. |
 | Connection identity | A late `RESPONSE` for a `REQUEST` received on a connection that has since been replaced is dropped rather than sent over the new connection. Late events from a replaced connection do not affect the current one. |
 | Shutdown | Forbid reconnects → cancel a pending reconnect → stop heartbeat → close the socket. A handshake that completes after shutdown began is closed immediately instead of reviving the connection. |
 
-#### Reconnect by Console signal (since `0.1.16`)
+#### Reconnect by Console signal (since `0.1.15`)
 
 | Signal | Reconnect |
 |---|---|
@@ -777,10 +777,10 @@ node, so the two processes keep replacing each other's connection. Stop the old 
 **Revocation and expiry** — when a credential is revoked, Console closes the connection
 authenticated with it (close code `4002`). A credential can also be issued with an expiry date;
 when it expires, Console closes the connection (close code `4003`, checked every 10 seconds).
-Credentials issued at registration never expire. Since `0.1.16` the SDK then retries only every
+Credentials issued at registration never expire. Since `0.1.15` the SDK then retries only every
 `outbound.reconnect.credential-failure-delay` (default 5 minutes, 0-10% jitter) instead of on the short backoff, logging
 each rejection at ERROR (`InfraMesh Console rejected this node's credential (close 4002 credential revoked) - retrying in
-...`); before `0.1.16` it retried with the normal backoff (up to `outbound.reconnect.max-delay`). The credential itself is
+...`); up to `0.1.14` it retried with the normal backoff (up to `outbound.reconnect.max-delay`). The credential itself is
 never logged.
 
 Recovering from a rejected credential - the SDK reads the credential once at startup, so a retry succeeds only if Console
@@ -876,6 +876,10 @@ Upgrading from `0.1.10` or earlier: any endpoint that was served without the key
 
 `infra-node` requires Java 17 or later.
 
+> **Published version: `0.1.14`.** `0.1.15` described in this README is still in development and is **not on Maven Central**
+> yet (an earlier `v0.1.15` tag exists, but its artifact was never published and the final `0.1.15` will be built from a later
+> commit). Until `0.1.15` is published, use `0.1.14` below, or build `0.1.15` locally ([Local Development](#local-development)).
+
 ### Gradle
 
 ```gradle
@@ -884,7 +888,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'io.github.inframeshai:inframesh-node:0.1.15'
+    implementation 'io.github.inframeshai:inframesh-node:0.1.14'   // 0.1.15 once published
 }
 ```
 
@@ -894,7 +898,7 @@ dependencies {
 <dependency>
     <groupId>io.github.inframeshai</groupId>
     <artifactId>inframesh-node</artifactId>
-    <version>0.1.15</version>
+    <version>0.1.14</version> <!-- 0.1.15 once published -->
 </dependency>
 ```
 
@@ -991,20 +995,12 @@ guaranteed. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
 
 `infra-node` follows semantic versioning.
 
-### `0.1.16` (unreleased)
+### `0.1.15` (in development - not published yet)
 
-Release notes draft: [.github/releases/v0.1.16.md](.github/releases/v0.1.16.md). Changes:
-
-- **Request deadline** (`timeoutMillis` on `WorkerRequest` / `RoutingRequest`) - see [Request deadline](#request-deadline-since-0116).
-  The previous canonical constructors stay (source / binary compatible); a receiver on `0.1.15` or older ignores the field.
-- **Behavioral: reconnect by Console signal** - credential rejections retry every 5 minutes instead of on the short backoff,
-  `4000` (replaced) stops reconnecting, `429` honors `Retry-After` ([table](#reconnect-by-console-signal-since-0116)).
-  New setting `inframesh.node.outbound.reconnect.credential-failure-delay`.
-- A late close / error of an older connection no longer schedules a second reconnect while a reconnect handshake is in flight.
-
-### `0.1.15`
-
-Release notes: [.github/releases/v0.1.15.md](.github/releases/v0.1.15.md). Changes:
+Release notes: [.github/releases/v0.1.15.md](.github/releases/v0.1.15.md). `0.1.15` is not on Maven Central yet; the
+published version is `0.1.14`. The existing `v0.1.15` Git tag points to an earlier commit than the final `0.1.15` (its artifact
+was never published) and is planned to be replaced at release time. A separate `0.1.16` is not planned: everything below
+ships as `0.1.15`. Changes:
 
 - **Breaking (source and binary): two convenience constructors removed** - `RoutingRequest(List<ChatMessage>, ChatOptions,
   RoutingHints, List<ToolDefinition>, ToolChoice)` and `WorkerRequest(List<ChatMessage>, ChatOptions, List<ToolDefinition>,
@@ -1023,7 +1019,15 @@ Release notes: [.github/releases/v0.1.15.md](.github/releases/v0.1.15.md). Chang
 - An `ERROR` from Console that belongs to no request (Console rejected a `HEALTH`) is logged as a WARN with its code and
   message (control characters removed, length capped) instead of only at debug level. It repeats with each rejected health
   report.
-- Wire format, message types, capability names and `capabilityRevision` (2) are unchanged.
+- **Request deadline** (`timeoutMillis` on `WorkerRequest` / `RoutingRequest`) - see [Request deadline](#request-deadline-since-0115).
+  The canonical constructors without the field stay (source / binary compatible); a receiver on `0.1.14` ignores the field.
+- **Behavioral: reconnect by Console signal** - credential rejections retry every 5 minutes instead of on the short backoff,
+  `4000` (replaced) stops reconnecting, `429` honors `Retry-After` ([table](#reconnect-by-console-signal-since-0115)).
+  New setting `inframesh.node.outbound.reconnect.credential-failure-delay` (a value below `reconnect.max-delay`, including
+  zero or negative, is raised to `max-delay`; unset = 5 minutes).
+- A late close / error of an older connection no longer schedules a second reconnect while a reconnect handshake is in flight.
+- Wire format, message types, capability names, error codes and `capabilityRevision` (2) are unchanged (`timeoutMillis` is an
+  added optional field).
 
 ### Compatibility policy (`1.x`, contract frozen)
 
@@ -1052,7 +1056,7 @@ the paths) and the capability revision (`capabilityRevision`, currently `2`) - s
 | Health | `NodeHealthResponse` (with its nested `SystemInfo`, `RuntimeInfo`, `CpuInfo`, `MemoryInfo`, `GpuInfo`), `ActiveRequestCounter` |
 | Wire records and enums | `NodeEnvelope`, `NodeError`, `NodeRegistrationRequest`, `NodeRegistrationResponse`, the enums in `com.inframesh.node.enums` (see the wire rules for adding values) |
 | Extension points | `NodeRequestHandler`, `NodeStreamRequestHandler`, `NodeErrorCarrier`, `NodeRequestException`, `ResponseFormatGuard`, `ToolCallingGuard`, `NodeEndpoints` |
-| Settings keys | `inframesh.node.api-key` / `capabilities` / `public-paths` (alias `infra.node.*`), `inframesh.node.connection-mode` / `console-url` / `node-id` / `credential`, `inframesh.node.outbound.heartbeat-interval` / `health-interval` / `response-timeout` / `reconnect.initial-delay` / `reconnect.max-delay` / `reconnect.credential-failure-delay` (since 0.1.16) |
+| Settings keys | `inframesh.node.api-key` / `capabilities` / `public-paths` (alias `infra.node.*`), `inframesh.node.connection-mode` / `console-url` / `node-id` / `credential`, `inframesh.node.outbound.heartbeat-interval` / `health-interval` / `response-timeout` / `reconnect.initial-delay` / `reconnect.max-delay` / `reconnect.credential-failure-delay` (since 0.1.15) |
 
 **Experimental** (may change in a minor release): `NodeMessageHandler`, `OutboundNodeConnection`, `DirectRouteCancelResponse`,
 `NodeHeartbeat`, `NodeStreamChunk`, `NodeStreamComplete` (their JSON is part of the wire contract; the Java types are not).
