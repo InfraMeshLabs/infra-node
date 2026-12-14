@@ -106,15 +106,27 @@ final class ReconnectPolicy {
      * default 5 minutes when it is unset ({@code null}).
      */
     static long longDelayMillis(Duration credentialFailureDelay, Duration maxDelay) {
-        long configured = credentialFailureDelay == null ? DEFAULT_CREDENTIAL_FAILURE_DELAY.toMillis() : credentialFailureDelay.toMillis();
-        long floor = maxDelay == null ? 1 : Math.max(1, maxDelay.toMillis());
+        long configured = credentialFailureDelay == null ? DEFAULT_CREDENTIAL_FAILURE_DELAY.toMillis() : saturatedMillis(credentialFailureDelay);
+        long floor = maxDelay == null ? 1 : Math.max(1, saturatedMillis(maxDelay));
         return Math.max(configured, floor);
+    }
+
+    // A Duration too large for milliseconds is "as long as possible" (or, negative, "as short as possible") instead of throwing
+    // out of the reconnect scheduling.
+    private static long saturatedMillis(Duration duration) {
+        try {
+            return duration.toMillis();
+        } catch (ArithmeticException tooLarge) {
+            return duration.isNegative() ? Long.MIN_VALUE : Long.MAX_VALUE;
+        }
     }
 
     /** The long delay ({@link #longDelayMillis}) plus 0-10% jitter, so many nodes rejected at once do not retry in lockstep. */
     static long credentialRetryMillis(Duration credentialFailureDelay, Duration maxDelay) {
         long base = longDelayMillis(credentialFailureDelay, maxDelay);
-        return base + ThreadLocalRandom.current().nextLong(base / 10 + 1);
+        long jitter = ThreadLocalRandom.current().nextLong(base / 10 + 1);
+        // Saturate: an overflow would wrap into a negative delay, i.e. an immediate retry.
+        return base > Long.MAX_VALUE - jitter ? Long.MAX_VALUE : base + jitter;
     }
 
     /** At least the backoff delay; a valid Retry-After raises it, capped at the long delay ({@link #longDelayMillis}). */

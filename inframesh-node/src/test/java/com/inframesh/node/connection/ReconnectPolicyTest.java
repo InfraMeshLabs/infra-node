@@ -84,4 +84,17 @@ class ReconnectPolicyTest {
         assertThat(ReconnectPolicy.credentialRetryMillis(Duration.ZERO, MAX)).isBetween(30_000L, 33_000L);
         assertThat(ReconnectPolicy.rateLimitedMillis(800, Long.MAX_VALUE, Duration.ZERO, MAX)).as("Retry-After cap follows the floor").isEqualTo(30_000L);
     }
+
+    @Test
+    void absurdlyLargeSettings_saturate_neverWrapIntoAnImmediateRetry() {
+        // A huge credential-failure-delay plus jitter must not overflow into a negative (= immediate) delay, and a Duration too
+        // large for milliseconds must not throw out of the reconnect scheduling.
+        for (int i = 0; i < 200; i++) {
+            assertThat(ReconnectPolicy.credentialRetryMillis(Duration.ofMillis(Long.MAX_VALUE - 1), MAX)).isPositive();
+        }
+        assertThat(ReconnectPolicy.credentialRetryMillis(Duration.ofSeconds(Long.MAX_VALUE), MAX)).isEqualTo(Long.MAX_VALUE);
+        assertThat(ReconnectPolicy.longDelayMillis(Duration.ofSeconds(Long.MIN_VALUE / 2), MAX)).isEqualTo(MAX.toMillis());
+        assertThat(ReconnectPolicy.longDelayMillis(Duration.ofMinutes(5), Duration.ofSeconds(Long.MAX_VALUE))).isEqualTo(Long.MAX_VALUE);
+        assertThat(ReconnectPolicy.rateLimitedMillis(10, Long.MAX_VALUE, Duration.ofSeconds(Long.MAX_VALUE), MAX)).isEqualTo(Long.MAX_VALUE);
+    }
 }
