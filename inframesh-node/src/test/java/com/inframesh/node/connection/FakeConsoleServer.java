@@ -47,6 +47,9 @@ final class FakeConsoleServer implements AutoCloseable {
     private volatile CountDownLatch handshakeGate = new CountDownLatch(0);
     private volatile Socket currentSocket;
     private volatile boolean frozen;
+    // When set, every handshake is answered with this HTTP status (and Retry-After, if given) instead of 101.
+    private volatile int rejectStatus;
+    private volatile String rejectRetryAfter;
     private final AtomicInteger pings = new AtomicInteger();
 
     FakeConsoleServer() throws IOException {
@@ -100,8 +103,17 @@ final class FakeConsoleServer implements AutoCloseable {
                 return;
             }
 
-            String accept = computeAccept(headers.get("Sec-WebSocket-Key"));
             OutputStream out = socket.getOutputStream();
+            int reject = rejectStatus;
+            if (reject != 0) {
+                String retryAfter = rejectRetryAfter;
+                out.write(("HTTP/1.1 " + reject + " Rejected\r\n"
+                        + (retryAfter != null ? "Retry-After: " + retryAfter + "\r\n" : "")
+                        + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                return;
+            }
+            String accept = computeAccept(headers.get("Sec-WebSocket-Key"));
             String response = "HTTP/1.1 101 Switching Protocols\r\n"
                     + "Upgrade: websocket\r\n"
                     + "Connection: Upgrade\r\n"
@@ -241,6 +253,30 @@ final class FakeConsoleServer implements AutoCloseable {
     /** Forgets text frames received so far - frames sent on a connection that is already gone must not satisfy a later wait. */
     void clearTextFrames() {
         receivedTextFrames.clear();
+    }
+
+    /** Answers every following handshake with {@code status} (0 = accept again), optionally with a Retry-After header. */
+    void rejectHandshakes(int status, String retryAfter) {
+        rejectRetryAfter = retryAfter;
+        rejectStatus = status;
+    }
+
+    /** Sends a Close frame with {@code code} to the current client, as Console does (e.g. 4000 replaced, 4002 revoked). */
+    void closeCurrentConnection(int code, String reason) throws IOException {
+        Socket socket = currentSocket;
+        if (socket == null) {
+            throw new IOException("No active connection to close");
+        }
+        byte[] text = reason.getBytes(StandardCharsets.UTF_8);
+        OutputStream out = socket.getOutputStream();
+        synchronized (out) {
+            out.write(0x88); // FIN + close
+            out.write(2 + text.length);
+            out.write((code >> 8) & 0xFF);
+            out.write(code & 0xFF);
+            out.write(text);
+            out.flush();
+        }
     }
 
     void dropCurrentConnection() throws IOException {

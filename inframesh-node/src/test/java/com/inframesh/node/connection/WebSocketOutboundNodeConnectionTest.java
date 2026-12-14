@@ -265,6 +265,156 @@ class WebSocketOutboundNodeConnectionTest {
     }
 
     // ------------------------------------------------------------------
+    // Reconnect policy by Console signal (0.1.16, F-3)
+    // ------------------------------------------------------------------
+
+    @Test
+    void credentialRevokedOrExpiredClose_retriesOnlyAfterTheLongDelay_thenRecoversWhenAccepted() throws Exception {
+        for (int code : new int[]{4002, 4003}) {
+            server = new FakeConsoleServer();
+            // A short "long" delay keeps the test fast; the policy is what is checked, not 5 minutes of waiting.
+            connection = newConnection(options(server.baseUrl()).reconnect(Duration.ofMillis(20), Duration.ofMillis(50))
+                    .credentialFailureDelay(Duration.ofMillis(700)));
+            connection.connect();
+            awaitState(NodeConnectionState.CONNECTED);
+            assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+
+            long closedAt = System.nanoTime();
+            server.closeCurrentConnection(code, "credential");
+            awaitState(NodeConnectionState.RECONNECTING);
+            assertThat(connection.lastReconnectDelayMillis()).as("close %d delay", code).isBetween(700L, 770L);
+            assertThat(connection.reconnectAttempts()).as("the short backoff is not used").isZero();
+            assertThat(server.awaitHandshakeHeaders(0)).as("no quick retry").isNull();
+
+            // Console accepts the credential again (server-side state restored) - the long retry reconnects and resets the backoff.
+            Map<String, String> retry = server.awaitHandshakeHeaders(5);
+            assertThat(retry).as("retried after the long delay").isNotNull();
+            assertThat(Duration.ofNanos(System.nanoTime() - closedAt)).isGreaterThanOrEqualTo(Duration.ofMillis(700));
+            awaitState(NodeConnectionState.CONNECTED);
+            connection.disconnect();
+            server.close();
+        }
+    }
+
+    @Test
+    void handshake401_retriesOnlyAfterTheLongDelay_andAttemptsDoNotPileUp() throws Exception {
+        server = new FakeConsoleServer();
+        server.rejectHandshakes(401, null);
+        connection = newConnection(options(server.baseUrl()).reconnect(Duration.ofMillis(10), Duration.ofMillis(20))
+                .credentialFailureDelay(Duration.ofMillis(400)));
+
+        connection.connect();
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        awaitState(NodeConnectionState.RECONNECTING);
+        long rejectedAt = System.nanoTime();
+        assertThat(connection.lastReconnectDelayMillis()).isBetween(400L, 440L);
+
+        Thread.sleep(250); // with the 10-20ms backoff this would have been ~10 attempts
+        assertThat(server.awaitHandshakeHeaders(0)).as("no retry before the long delay").isNull();
+
+        server.rejectHandshakes(0, null);
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        assertThat(Duration.ofNanos(System.nanoTime() - rejectedAt)).isGreaterThanOrEqualTo(Duration.ofMillis(350));
+        awaitState(NodeConnectionState.CONNECTED);
+        awaitValue(connection::reconnectAttempts, 0);
+    }
+
+    @Test
+    void replacedClose_ofTheCurrentConnection_stopsReconnecting() throws Exception {
+        server = new FakeConsoleServer();
+        connection = newConnection(options(server.baseUrl()).reconnect(Duration.ofMillis(20), Duration.ofMillis(50)));
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+
+        server.closeCurrentConnection(4000, "replaced by new connection");
+
+        awaitState(NodeConnectionState.DISCONNECTED);
+        Thread.sleep(300);
+        assertThat(server.awaitHandshakeHeaders(0)).as("no reconnect after 4000").isNull();
+        assertThat(connection.currentState()).isEqualTo(NodeConnectionState.DISCONNECTED);
+
+        // connect() (e.g. after the operator stopped the other process) starts again.
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+    }
+
+    @Test
+    void lateReplacedOrCredentialEvent_ofAnOlderConnection_doesNotStopOrDelayTheCurrentOne() throws Exception {
+        server = new FakeConsoleServer();
+        connection = newConnection(options(server.baseUrl()).reconnect(Duration.ofMillis(20), Duration.ofMillis(50))
+                .credentialFailureDelay(Duration.ofMinutes(5)));
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+
+        WebSocket older = (WebSocket) java.lang.reflect.Proxy.newProxyInstance(WebSocket.class.getClassLoader(), new Class<?>[]{WebSocket.class},
+                (proxy, method, args) -> method.getName().equals("hashCode") ? 2 : method.getName().equals("equals") ? proxy == args[0] : null);
+        connection.handleDisconnected(older, ReconnectPolicy.fromClose(4000));
+        connection.handleDisconnected(older, ReconnectPolicy.fromClose(4002));
+
+        assertThat(connection.currentState()).isEqualTo(NodeConnectionState.CONNECTED);
+        assertThat(connection.lastReconnectDelayMillis()).as("nothing scheduled").isEqualTo(-1);
+    }
+
+    @Test
+    void consoleNotActiveClose4004_andHandshake503_keepTheNormalBackoff() throws Exception {
+        server = new FakeConsoleServer();
+        connection = newConnection(options(server.baseUrl()).reconnect(Duration.ofMillis(20), Duration.ofMillis(60))
+                .credentialFailureDelay(Duration.ofMinutes(5)));
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+
+        // HA switch-over: the old active closes with 4004, the standby answers 503 until it is promoted.
+        server.rejectHandshakes(503, null);
+        server.closeCurrentConnection(4004, "console not active");
+        assertThat(server.awaitHandshakeHeaders(5)).as("quick retry after 4004").isNotNull();
+        assertThat(server.awaitHandshakeHeaders(5)).as("quick retry after 503").isNotNull();
+        assertThat(connection.lastReconnectDelayMillis()).isLessThanOrEqualTo(60L);
+
+        server.rejectHandshakes(0, null);
+        awaitState(NodeConnectionState.CONNECTED);
+        awaitValue(connection::reconnectAttempts, 0);
+    }
+
+    @Test
+    void handshake429_waitsForAValidRetryAfter_andFallsBackToBackoffOtherwise() throws Exception {
+        server = new FakeConsoleServer();
+        server.rejectHandshakes(429, "1");
+        connection = newConnection(options(server.baseUrl()).reconnect(Duration.ofMillis(10), Duration.ofMillis(20))
+                .credentialFailureDelay(Duration.ofMinutes(5)));
+
+        connection.connect();
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        awaitState(NodeConnectionState.RECONNECTING);
+        assertThat(connection.lastReconnectDelayMillis()).as("Retry-After: 1").isEqualTo(1_000L);
+        assertThat(server.awaitHandshakeHeaders(0)).isNull();
+
+        server.rejectHandshakes(429, "soon"); // invalid - the normal backoff
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        awaitValue(() -> connection.lastReconnectDelayMillis() <= 20L ? 1 : 0, 1);
+
+        server.rejectHandshakes(0, null);
+        awaitState(NodeConnectionState.CONNECTED);
+    }
+
+    @Test
+    void shutdownDuringLongCredentialRetry_cancelsIt() throws Exception {
+        server = new FakeConsoleServer();
+        server.rejectHandshakes(401, null);
+        connection = newConnection(options(server.baseUrl()).credentialFailureDelay(Duration.ofMillis(300)));
+        connection.connect();
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        awaitState(NodeConnectionState.RECONNECTING);
+
+        connection.disconnect(); // explicit application shutdown (stop() does the same for a started lifecycle)
+
+        Thread.sleep(500);
+        assertThat(server.awaitHandshakeHeaders(0)).as("no retry after stop").isNull();
+        assertThat(connection.currentState()).isEqualTo(NodeConnectionState.DISCONNECTED);
+    }
+
+    // ------------------------------------------------------------------
     // Response detection (0.1.13): WebSocket Ping / Pong on every heartbeat
     // ------------------------------------------------------------------
 
@@ -1371,6 +1521,9 @@ class WebSocketOutboundNodeConnectionTest {
         }
         properties.getOutbound().getReconnect().setInitialDelay(options.reconnectInitial);
         properties.getOutbound().getReconnect().setMaxDelay(options.reconnectMax);
+        if (options.credentialFailureDelay != null) {
+            properties.getOutbound().getReconnect().setCredentialFailureDelay(options.credentialFailureDelay);
+        }
         return new WebSocketOutboundNodeConnection(
                 properties, options.requestHandler, options.streamRequestHandler, options.messageHandlers,
                 options.healthSource, options.counter);
@@ -1383,6 +1536,7 @@ class WebSocketOutboundNodeConnectionTest {
         private Duration heartbeat = Duration.ofSeconds(10);
         private Duration reconnectInitial = Duration.ofMillis(50);
         private Duration reconnectMax = Duration.ofMillis(200);
+        private Duration credentialFailureDelay;
         private NodeRequestHandler<?, ?> requestHandler;
         private List<NodeMessageHandler> messageHandlers = List.of();
         private Duration healthInterval = Duration.ofSeconds(30);
@@ -1418,6 +1572,11 @@ class WebSocketOutboundNodeConnectionTest {
         Options reconnect(Duration initial, Duration max) {
             reconnectInitial = initial;
             reconnectMax = max;
+            return this;
+        }
+
+        Options credentialFailureDelay(Duration value) {
+            credentialFailureDelay = value;
             return this;
         }
 

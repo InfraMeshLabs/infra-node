@@ -1,0 +1,75 @@
+package com.inframesh.node.connection;
+
+import org.junit.jupiter.api.Test;
+
+import java.net.http.HttpHeaders;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** F-3 (0.1.16): classification of Console signals and the Retry-After rules. */
+class ReconnectPolicyTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-14T00:00:00Z");
+
+    private static HttpHeaders retryAfter(String value) {
+        return HttpHeaders.of(value == null ? Map.of() : Map.of("Retry-After", List.of(value)), (k, v) -> true);
+    }
+
+    @Test
+    void closeCodes_areClassified() {
+        assertThat(ReconnectPolicy.fromClose(4000).kind()).isEqualTo(ReconnectPolicy.Kind.REPLACED);
+        assertThat(ReconnectPolicy.fromClose(4002).kind()).isEqualTo(ReconnectPolicy.Kind.CREDENTIAL);
+        assertThat(ReconnectPolicy.fromClose(4003).kind()).isEqualTo(ReconnectPolicy.Kind.CREDENTIAL);
+        for (int code : new int[]{1000, 1001, 1006, 1009, 1011, 4001, 4004}) {
+            assertThat(ReconnectPolicy.fromClose(code).kind()).as("close %d", code).isEqualTo(ReconnectPolicy.Kind.TRANSIENT);
+        }
+    }
+
+    @Test
+    void nonHandshakeFailures_areTransient() {
+        assertThat(ReconnectPolicy.fromHandshakeFailure(new java.net.ConnectException("refused"), NOW).kind())
+                .isEqualTo(ReconnectPolicy.Kind.TRANSIENT);
+        assertThat(ReconnectPolicy.fromHandshakeFailure(new java.util.concurrent.CompletionException(new java.io.IOException("reset")), NOW).kind())
+                .isEqualTo(ReconnectPolicy.Kind.TRANSIENT);
+    }
+
+    @Test
+    void retryAfter_secondsAndHttpDate() {
+        assertThat(ReconnectPolicy.retryAfterMillis(retryAfter("5"), NOW)).contains(5_000L);
+        assertThat(ReconnectPolicy.retryAfterMillis(retryAfter(" 0 "), NOW)).contains(0L);
+        String in30s = DateTimeFormatter.RFC_1123_DATE_TIME.format(NOW.plusSeconds(30).atOffset(ZoneOffset.UTC));
+        assertThat(ReconnectPolicy.retryAfterMillis(retryAfter(in30s), NOW)).contains(30_000L);
+        String past = DateTimeFormatter.RFC_1123_DATE_TIME.format(NOW.minusSeconds(30).atOffset(ZoneOffset.UTC));
+        assertThat(ReconnectPolicy.retryAfterMillis(retryAfter(past), NOW)).contains(0L);
+    }
+
+    @Test
+    void retryAfter_missingOrInvalidOrNegative_isEmpty() {
+        for (String value : new String[]{null, "", "soon", "-5", "1.5", "5s"}) {
+            assertThat(ReconnectPolicy.retryAfterMillis(retryAfter(value), NOW)).as("'%s'", value).isEmpty();
+        }
+        assertThat(ReconnectPolicy.retryAfterMillis(retryAfter("99999999999999999999"), NOW)).contains(Long.MAX_VALUE);
+    }
+
+    @Test
+    void rateLimitedDelay_isAtLeastTheBackoff_andCappedAtTheLongDelay() {
+        Duration longDelay = Duration.ofMinutes(5);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, null, longDelay)).as("invalid -> backoff").isEqualTo(800);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, 5_000L, longDelay)).as("Retry-After wins").isEqualTo(5_000);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, 0L, longDelay)).as("never shorter than the backoff").isEqualTo(800);
+        assertThat(ReconnectPolicy.rateLimitedMillis(800, Long.MAX_VALUE, longDelay)).as("capped").isEqualTo(longDelay.toMillis());
+    }
+
+    @Test
+    void credentialDelay_hasAtMostTenPercentJitter() {
+        for (int i = 0; i < 1_000; i++) {
+            assertThat(ReconnectPolicy.credentialRetryMillis(Duration.ofMinutes(5))).isBetween(300_000L, 330_000L);
+        }
+    }
+}

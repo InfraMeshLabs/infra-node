@@ -51,13 +51,26 @@ public record RoutingRequest(
          * does with {@link com.inframesh.node.enums.NodeCapability#ROUTING_RESPONSE_SCHEMA_SENSITIVITY}. Absent / null
          * on requests without a format and from an older Console. A Router on an older SDK ignores this field.
          */
-        ResponseFormat responseFormat
+        ResponseFormat responseFormat,
+        /**
+         * Remaining time budget of the whole request in milliseconds when Console sends this routing call (0.1.16) - the
+         * Router should decide within it. Null when unknown (an older Console). Zero or negative means already expired: do
+         * not route. Same rules as {@code WorkerRequest.timeoutMillis}; over OUTBOUND the SDK enforces it.
+         */
+        Long timeoutMillis
 ) {
 
     public RoutingRequest {
         tools = tools == null ? List.of() : List.copyOf(tools);
         workers = workers == null ? List.of() : List.copyOf(workers);
         dataRoutingPolicy = dataRoutingPolicy == null ? DataRoutingPolicy.AUTO : dataRoutingPolicy;
+    }
+
+    /** The 0.1.8 - 0.1.15 canonical constructor (no {@code timeoutMillis}), kept for source / binary compatibility. */
+    public RoutingRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, RoutingHints routing,
+                          List<ToolDefinition> tools, ToolChoice toolChoice, List<WorkerCandidate> workers,
+                          UUID teamUuid, UUID memberUuid, DataRoutingPolicy dataRoutingPolicy, ResponseFormat responseFormat) {
+        this(sessionId, messages, options, routing, tools, toolChoice, workers, teamUuid, memberUuid, dataRoutingPolicy, responseFormat, null);
     }
 
     public RoutingRequest(String sessionId, List<ChatMessage> messages, ChatOptions options, RoutingHints routing,

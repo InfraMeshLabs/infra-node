@@ -41,6 +41,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class OutboundRequestCancellationTest {
 
+    // Request deadline timers (0.1.16) - only requests carrying timeoutMillis use them.
+    private static final java.util.concurrent.ScheduledExecutorService TIMERS = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "test-request-deadline");
+        thread.setDaemon(true);
+        return thread;
+    });
+
     private static final JsonMapper JSON = JsonMapper.shared();
 
     private FakeConsoleServer server;
@@ -89,6 +96,98 @@ class OutboundRequestCancellationTest {
         assertThat(counter.get()).isZero();
         assertThat(connection.activeRequestEntries()).isZero();
         assertNoFinalWithin("req-1", 300); // nothing more for req-1 (no RESPONSE, no second ERROR)
+    }
+
+    // ------------------------------------------------------------------ Request deadline (0.1.16, F-4)
+
+    private String workerFrame(String requestId, Long timeoutMillis) {
+        WorkerRequest request = new WorkerRequest(null, List.of(ChatMessage.user("hi")), null, null, null, null, null, null, null, timeoutMillis);
+        return JSON.writeValueAsString(NodeEnvelope.create(NodeMessageType.REQUEST, nodeId, requestId, request));
+    }
+
+    @Test
+    void deadline_expiredOnArrival_neverRunsTheHandler_andFailsOnce() throws Exception {
+        AtomicBoolean ran = new AtomicBoolean();
+        connect(NodeRequestHandler.of(WorkerRequest.class, request -> {
+            ran.set(true);
+            return "never";
+        }));
+
+        for (long expired : new long[]{0L, -5L}) {
+            String id = "expired-" + Math.abs(expired);
+            server.sendTextFrame(workerFrame(id, expired));
+            JsonNode error = awaitFinal(id);
+            assertThat(error.get("type").asString()).isEqualTo("ERROR");
+            assertThat(error.at("/payload/code").asString()).isEqualTo(NodeError.REQUEST_FAILED);
+            assertNoFinalWithin(id, 200);
+        }
+        assertThat(ran).as("handler never ran").isFalse();
+        assertThat(counter.get()).isZero();
+        assertThat(connection.activeRequestEntries()).isZero();
+    }
+
+    @Test
+    void deadline_elapsesWhileRunning_cancelsLikeACancel_exactlyOnce() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        connect(NodeRequestHandler.of(WorkerRequest.class, request -> {
+            assertThat(request.timeoutMillis()).isEqualTo(300L);
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+                throw new IllegalStateException("interrupted");
+            }
+            return "never";
+        }));
+
+        long sentAt = System.nanoTime();
+        server.sendTextFrame(workerFrame("slow", 300L));
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        JsonNode error = awaitFinal("slow");
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sentAt);
+
+        assertThat(error.at("/payload/code").asString()).isEqualTo(NodeError.CANCELLED);
+        assertThat(elapsedMillis).as("not before the budget").isGreaterThanOrEqualTo(250L);
+        assertThat(interrupted).isTrue();
+        // A Console CANCEL arriving after the deadline fired changes nothing.
+        server.sendTextFrame(cancelFrame("slow"));
+        assertNoFinalWithin("slow", 300);
+        assertThat(counter.get()).isZero();
+        assertThat(connection.activeRequestEntries()).isZero();
+    }
+
+    @Test
+    void deadline_appliesToRouterRequestsToo() throws Exception {
+        AtomicBoolean ran = new AtomicBoolean();
+        connect(NodeRequestHandler.of(com.inframesh.node.dto.router.RoutingRequest.class, request -> {
+            ran.set(true);
+            return "never";
+        }));
+        com.inframesh.node.dto.router.RoutingRequest expired = new com.inframesh.node.dto.router.RoutingRequest(null, List.of(ChatMessage.user("hi")),
+                null, null, null, null, null, null, null, null, null, 0L);
+        server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(NodeMessageType.REQUEST, nodeId, "route-expired", expired)));
+
+        assertThat(awaitFinal("route-expired").at("/payload/code").asString()).isEqualTo(NodeError.REQUEST_FAILED);
+        assertThat(ran).isFalse();
+    }
+
+    @Test
+    void deadline_notReached_respondsNormally_andWithoutTheFieldNothingChanges() throws Exception {
+        connect(NodeRequestHandler.of(WorkerRequest.class, request -> "ok:" + request.timeoutMillis()));
+
+        server.sendTextFrame(workerFrame("fast", 5_000L));
+        server.sendTextFrame(workerFrame("legacy", null));
+
+        JsonNode fast = awaitFinal("fast");
+        JsonNode legacy = awaitFinal("legacy");
+        assertThat(fast.get("type").asString()).isEqualTo("RESPONSE");
+        assertThat(fast.get("payload").asString()).isEqualTo("ok:5000");
+        assertThat(legacy.get("type").asString()).isEqualTo("RESPONSE");
+        assertThat(legacy.get("payload").asString()).isEqualTo("ok:null");
+        // The fired-later timer of "fast" (cancelled at completion) must not produce anything.
+        assertNoFinalWithin("fast", 300);
     }
 
     // §5.3: the request is not ended by the cancel itself, only by the handler returning.
@@ -216,7 +315,7 @@ class OutboundRequestCancellationTest {
         });
         connect(handler);
         List<Runnable> queued = new ArrayList<>();
-        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, queued::add, counter);
+        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, queued::add, TIMERS, counter);
         WebSocket ws = currentWebSocket();
 
         registry.start(ws, parsedWorkerEnvelope("req-q"));
@@ -239,7 +338,7 @@ class OutboundRequestCancellationTest {
         Executor rejecting = task -> {
             throw new RejectedExecutionException("shut down");
         };
-        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, rejecting, counter);
+        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, rejecting, TIMERS, counter);
 
         registry.start(currentWebSocket(), parsedWorkerEnvelope("req-r"));
 
@@ -340,7 +439,7 @@ class OutboundRequestCancellationTest {
         });
         connect(handler);
         Executor ownThreads = task -> new Thread(task).start();
-        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, ownThreads, counter);
+        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, ownThreads, TIMERS, counter);
         WebSocket oldWs = fakeWebSocket();
         WebSocket newWs = fakeWebSocket();
 
@@ -377,7 +476,7 @@ class OutboundRequestCancellationTest {
         });
         connect(handler);
         java.util.concurrent.atomic.AtomicReference<Throwable> escaped = new java.util.concurrent.atomic.AtomicReference<>();
-        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, capturing(escaped), counter);
+        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, capturing(escaped), TIMERS, counter);
         WebSocket ws = currentWebSocket();
 
         registry.start(ws, parsedWorkerEnvelope("req-e"));
@@ -399,7 +498,7 @@ class OutboundRequestCancellationTest {
         });
         connect(handler);
         java.util.concurrent.atomic.AtomicReference<Throwable> escaped = new java.util.concurrent.atomic.AtomicReference<>();
-        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, capturing(escaped), counter);
+        OutboundRequestRegistry registry = new OutboundRequestRegistry(connection, handler, capturing(escaped), TIMERS, counter);
 
         registry.start(currentWebSocket(), parsedWorkerEnvelope("req-f"));
 

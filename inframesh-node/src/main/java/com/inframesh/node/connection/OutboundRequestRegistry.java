@@ -2,6 +2,8 @@ package com.inframesh.node.connection;
 
 import com.inframesh.node.dto.connection.NodeEnvelope;
 import com.inframesh.node.dto.connection.NodeError;
+import com.inframesh.node.dto.router.RoutingRequest;
+import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeMessageType;
 import com.inframesh.node.monitor.ActiveRequestCounter;
 import org.slf4j.Logger;
@@ -15,6 +17,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Runs the non-streaming REQUESTs a {@link NodeRequestHandler} serves on behalf of
@@ -31,6 +36,12 @@ import java.util.concurrent.RejectedExecutionException;
  * Every request ends exactly once, whichever of completion / failure / cancellation decides it
  * first; the decision and the interrupt are taken under the request's lock so the handler thread
  * is never interrupted after it left the handler (it is a pooled thread).
+ *
+ * Request deadline (0.1.16): a {@code WorkerRequest} / {@code RoutingRequest} carrying {@code timeoutMillis} is measured
+ * from its arrival. Already expired when its turn comes (zero / negative, or used up while queued) - it never reaches the
+ * handler and ends with {@code ERROR(}{@link NodeError#REQUEST_FAILED}{@code )}. Otherwise the remaining budget cancels it
+ * exactly like a CANCEL would (interrupt, {@code ERROR(CANCELLED)}) - whichever of the two comes first. Without the field
+ * nothing changes.
  */
 final class OutboundRequestRegistry {
 
@@ -44,6 +55,9 @@ final class OutboundRequestRegistry {
     private final WebSocketOutboundNodeConnection connection;
     private final NodeRequestHandler<?, ?> handler;
     private final Executor executor;
+    // Fires request deadlines; the task only takes the request's lock and interrupts (cheap), so it may share the
+    // connection's scheduler.
+    private final ScheduledExecutorService timers;
     private final ActiveRequestCounter activeRequestCounter;
     private final JsonMapper jsonMapper = JsonMapper.shared();
     private final Map<Key, ActiveRequest> activeRequests = new ConcurrentHashMap<>();
@@ -51,10 +65,12 @@ final class OutboundRequestRegistry {
     OutboundRequestRegistry(WebSocketOutboundNodeConnection connection,
                             NodeRequestHandler<?, ?> handler,
                             Executor executor,
+                            ScheduledExecutorService timers,
                             ActiveRequestCounter activeRequestCounter) {
         this.connection = connection;
         this.handler = handler;
         this.executor = executor;
+        this.timers = timers;
         this.activeRequestCounter = activeRequestCounter;
     }
 
@@ -109,6 +125,9 @@ final class OutboundRequestRegistry {
         private State state = State.QUEUED;
         private boolean cancelRequested;
         private Thread runner;
+        // Arrival on the listener thread - the deadline budget counts from here, queueing included.
+        private final long receivedNanos = System.nanoTime();
+        private volatile ScheduledFuture<?> deadlineTask;
 
         private ActiveRequest(Key key, JsonNode payload) {
             this.key = key;
@@ -137,6 +156,18 @@ final class OutboundRequestRegistry {
                     return;
                 }
 
+                Long timeoutMillis = timeoutMillis(request);
+                if (timeoutMillis != null) {
+                    long remainingMillis = timeoutMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - receivedNanos);
+                    if (remainingMillis <= 0) {
+                        log.info("Outbound request expired before it started, not running it. requestId={}, timeoutMillis={}", key.requestId, timeoutMillis);
+                        outcome = connection.newEnvelope(NodeMessageType.ERROR, key.requestId,
+                                new NodeError(NodeError.REQUEST_FAILED, "Request deadline already passed"));
+                        return;
+                    }
+                    scheduleDeadline(remainingMillis);
+                }
+
                 // Active only while the handler runs - sending the RESPONSE/ERROR afterwards is not inference.
                 activeRequestCounter.increment();
                 counted = true;
@@ -155,6 +186,10 @@ final class OutboundRequestRegistry {
         // sends nothing, as before cancellation existed; a cancelled one still sends ERROR(CANCELLED) -
         // the handler did end - and the Error keeps propagating to the executor either way.
         private void end(NodeEnvelope<?> outcome, boolean counted) {
+            ScheduledFuture<?> deadline = deadlineTask;
+            if (deadline != null) {
+                deadline.cancel(false);
+            }
             boolean cancelled;
             synchronized (this) {
                 state = State.DONE;
@@ -173,6 +208,15 @@ final class OutboundRequestRegistry {
                 finish(outcome);
             } else {
                 activeRequests.remove(key, this);
+            }
+        }
+
+        private void scheduleDeadline(long remainingMillis) {
+            try {
+                deadlineTask = timers.schedule(() -> cancel("request deadline (timeoutMillis) exceeded"), remainingMillis, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException e) {
+                // Shutting down: every request is cancelled with the connection anyway; Console's own deadline still applies.
+                log.debug("Could not schedule the request deadline, scheduler is shut down. requestId={}", key.requestId);
             }
         }
 
@@ -216,5 +260,16 @@ final class OutboundRequestRegistry {
             activeRequests.remove(key, this);
             connection.sendIfSameConnection(key.webSocket, finalMessage);
         }
+    }
+
+    // The request types that carry a deadline; any other handler request type has none.
+    private static Long timeoutMillis(Object request) {
+        if (request instanceof WorkerRequest worker) {
+            return worker.timeoutMillis();
+        }
+        if (request instanceof RoutingRequest routing) {
+            return routing.timeoutMillis();
+        }
+        return null;
     }
 }

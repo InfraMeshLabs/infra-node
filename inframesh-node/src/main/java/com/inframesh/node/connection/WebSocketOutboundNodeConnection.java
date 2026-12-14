@@ -21,6 +21,7 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
@@ -123,6 +124,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     private volatile long lastInboundNanos;
     private volatile ScheduledFuture<?> healthTask;
     private volatile ScheduledFuture<?> reconnectTask;
+    private volatile long lastReconnectDelayMillis = -1;
 
     public WebSocketOutboundNodeConnection(NodeConnectionProperties properties) {
         this(properties, null, List.of());
@@ -173,7 +175,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
                 : inferenceCounter(activeRequestCounter, requestHandler.requestType());
         this.requests = requestHandler == null
                 ? null
-                : new OutboundRequestRegistry(this, requestHandler, messageExecutor, requestCounter);
+                : new OutboundRequestRegistry(this, requestHandler, messageExecutor, scheduler, requestCounter);
         this.streams = streamRequestHandler == null
                 ? null
                 : OutboundStreamRegistry.create(this, streamRequestHandler, messageExecutor,
@@ -228,6 +230,11 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
      */
     int reconnectAttempts() {
         return backoff.attempts();
+    }
+
+    /** Package-private test seam: the delay of the most recently scheduled reconnect, -1 if none was scheduled. */
+    long lastReconnectDelayMillis() {
+        return lastReconnectDelayMillis;
     }
 
     @Override
@@ -315,13 +322,13 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
                         connecting.set(false);
                         if (error != null) {
                             log.warn("Failed to connect to InfraMesh Console: {}", error.toString());
-                            handleDisconnected(null);
+                            handleDisconnected(null, ReconnectPolicy.fromHandshakeFailure(error, Instant.now()));
                         }
                     });
         } catch (RuntimeException e) {
             connecting.set(false);
             log.warn("Failed to initiate connection to InfraMesh Console: {}", e.toString());
-            handleDisconnected(null);
+            handleDisconnected(null, ReconnectPolicy.Signal.transientLoss("connect failure"));
         }
     }
 
@@ -337,6 +344,15 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
      * failed handshake ({@code source == null}), is handled.
      */
     void handleDisconnected(WebSocket source) {
+        handleDisconnected(source, ReconnectPolicy.Signal.transientLoss("connection lost"));
+    }
+
+    /**
+     * As {@link #handleDisconnected(WebSocket)}, with the signal that decides how to reconnect ({@link ReconnectPolicy}).
+     * The stale-event check comes first, so a late 4000 / 4002 / 4003 of an older connection never stops or delays the
+     * current one.
+     */
+    void handleDisconnected(WebSocket source, ReconnectPolicy.Signal signal) {
         WebSocket current = this.webSocket;
         if (source != null && source != current) {
             log.debug("Ignoring disconnect event from a replaced connection");
@@ -354,13 +370,22 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         if (lost != null) {
             cancelRequests(lost, "outbound connection lost");
         }
-        log.info("Disconnected from InfraMesh Console");
-        scheduleReconnect();
+        log.info("Disconnected from InfraMesh Console ({})", signal.description());
+        scheduleReconnect(signal);
     }
 
-    private void scheduleReconnect() {
+    private void scheduleReconnect(ReconnectPolicy.Signal signal) {
         if (shuttingDown.get()) {
             state.set(NodeConnectionState.DISCONNECTED);
+            return;
+        }
+        if (signal.kind() == ReconnectPolicy.Kind.REPLACED) {
+            // Only the current socket reaches here (stale events were dropped above). Another process now holds this
+            // node identity; reconnecting would take the connection back and forth between the two.
+            state.set(NodeConnectionState.DISCONNECTED);
+            log.error("InfraMesh Console replaced this connection with a newer one of the same node ({}) - not reconnecting. "
+                    + "Another process is running with this node's identity; stop it, or restart this one to take over again. nodeId={}",
+                    signal.description(), properties.getNodeId());
             return;
         }
         if (!reconnectPending.compareAndSet(false, true)) {
@@ -368,8 +393,22 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         }
 
         state.set(NodeConnectionState.RECONNECTING);
-        long delayMillis = backoff.nextDelayMillis();
-        log.info("Scheduling reconnect to InfraMesh Console in {}ms", delayMillis);
+        Duration credentialFailureDelay = properties.getOutbound().getReconnect().getCredentialFailureDelay();
+        long delayMillis = switch (signal.kind()) {
+            case CREDENTIAL -> ReconnectPolicy.credentialRetryMillis(credentialFailureDelay);
+            case RATE_LIMITED -> ReconnectPolicy.rateLimitedMillis(backoff.nextDelayMillis(), signal.retryAfterMillis(), credentialFailureDelay);
+            default -> backoff.nextDelayMillis();
+        };
+        lastReconnectDelayMillis = delayMillis;
+        if (signal.kind() == ReconnectPolicy.Kind.CREDENTIAL) {
+            // The credential is read once at startup: retrying only helps if Console accepts it again. Otherwise issue a
+            // new credential in Console, put it in this node's settings and restart the node.
+            log.error("InfraMesh Console rejected this node's credential ({}) - retrying in {}ms. If it was revoked or has expired, "
+                    + "issue a new credential in Console, update inframesh.node.credential and restart this node. nodeId={}",
+                    signal.description(), delayMillis, properties.getNodeId());
+        } else {
+            log.info("Scheduling reconnect to InfraMesh Console in {}ms ({})", delayMillis, signal.description());
+        }
         reconnectTask = scheduler.schedule(this::attemptReconnect, delayMillis, TimeUnit.MILLISECONDS);
     }
 
@@ -602,7 +641,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         @Override
         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
             log.info("WebSocket closed by InfraMesh Console, statusCode={}, reason={}", statusCode, reason);
-            handleDisconnected(webSocket);
+            handleDisconnected(webSocket, ReconnectPolicy.fromClose(statusCode));
             return null;
         }
 
