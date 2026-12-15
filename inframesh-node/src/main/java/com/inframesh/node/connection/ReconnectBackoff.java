@@ -19,6 +19,13 @@ final class ReconnectBackoff {
     private final AtomicInteger attempts = new AtomicInteger(0);
 
     ReconnectBackoff(Duration initialDelay, Duration maxDelay) {
+        // An empty setting binds to null: fail startup naming the setting (no silent default), not with a bare NullPointerException.
+        if (initialDelay == null) {
+            throw new IllegalStateException("inframesh.node.outbound.reconnect.initial-delay must be set (an empty value is not allowed)");
+        }
+        if (maxDelay == null) {
+            throw new IllegalStateException("inframesh.node.outbound.reconnect.max-delay must be set (an empty value is not allowed)");
+        }
         this.initialMillis = Math.max(1, initialDelay.toMillis());
         this.maxMillis = Math.max(initialMillis, maxDelay.toMillis());
     }

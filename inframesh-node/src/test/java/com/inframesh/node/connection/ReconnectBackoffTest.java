@@ -70,4 +70,13 @@ class ReconnectBackoffTest {
 
         assertThat(backoff.upperBoundMillis(3)).isEqualTo(2_000);
     }
+
+    @org.junit.jupiter.api.Test
+    void emptySetting_failsStartupNamingTheSetting_insteadOfANullPointer() {
+        // An empty value (e.g. INFRAMESH_NODE_OUTBOUND_RECONNECT_MAX_DELAY= ) binds to null. Fail fast, but say which setting.
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReconnectBackoff(java.time.Duration.ofSeconds(1), null))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("inframesh.node.outbound.reconnect.max-delay");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReconnectBackoff(null, java.time.Duration.ofSeconds(30)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("inframesh.node.outbound.reconnect.initial-delay");
+    }
 }
