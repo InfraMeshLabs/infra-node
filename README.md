@@ -363,7 +363,7 @@ inframesh:
     outbound:
       heartbeat-interval: 10s                  # default 10s - connection liveness (HEARTBEAT)
       health-interval: 30s                     # default 30s - runtime health (HEALTH)
-      response-timeout: 30s                    # default 30s (since 0.1.13) - no frame from Console this long -> reconnect; 0 disables
+      response-timeout: 30s                    # default 30s (since 0.1.13) - no frame from Console this long -> reconnect; also bounds one send (0.1.15); 0 disables
 
       reconnect:
         initial-delay: 1s                      # default 1s
@@ -806,9 +806,9 @@ X-Infra-Api-Key: <NODE_API_KEY>
 
 Health information may include:
 
-- CPU usage
+- CPU usage (average since the previous reading, at least one second apart; `null` until the first second after startup)
 - Memory usage
-- GPU utilization
+- GPU utilization (the GPU command runs at most once per second)
 - GPU memory
 - Active requests
 - Queue size

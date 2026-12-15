@@ -192,7 +192,7 @@ Heartbeat and cancel:
 - **Non-streaming**: Console sends `REQUEST`; the Node answers with exactly one `RESPONSE` or `ERROR` carrying the same `requestId`. The Console waits at most `request-timeout` (default 60 s) or the request deadline; on expiry it answers its client (`WORKER_REQUEST_TIMEOUT` or a deadline error), sends `CANCEL` once, and ignores a late reply.
 - **Streaming (Workers)**: Console sends `STREAM_REQUEST`; the Node sends `STREAM_CHUNK` messages with `sequence` 0, 1, 2, … and ends with exactly one `STREAM_COMPLETE` (with `chunkCount` equal to the number of chunks) or `STREAM_ERROR`. The Console rejects the stream (error + `CANCEL`) if a `sequence` is skipped, repeated or out of order, or `chunkCount` does not match. The idle limit is as in DIRECT (§3.4).
 - A Node SHOULD ignore a duplicate `REQUEST` / `STREAM_REQUEST` for a `requestId` that is already running (the Java SDK logs and ignores it).
-- Replies for an unknown or already-finished `requestId` are ignored by the Console.
+- Replies for an unknown or already-finished `requestId` are ignored by the Console. **[CURRENT - Console 0.4.0]** So are replies (`RESPONSE`, `ERROR`, `STREAM_CHUNK`, `STREAM_COMPLETE`, `STREAM_ERROR`) that do not arrive on the connection the request was sent on - another node, or another (older / newer) connection of the same node: a request is only ended by its own connection, and it keeps waiting for that reply. A reconnect does not take over the requests of the previous connection (they already failed when it closed).
 
 ### 4.6 Liveness and health
 
@@ -218,7 +218,7 @@ The Java SDK also sends WebSocket pings and reconnects if it receives nothing at
 | `1011` | Console | Unexpected server error while handling a message |
 | `4000` | Console | Replaced by a newer connection of the same Node |
 | `4001` | Console | Heartbeat timeout |
-| `4002` | Console | Credential revoked |
+| `4002` | Console | Credential revoked - also sent when the node itself is deleted (Console 0.4.0; the deletion removes its credentials) |
 | `4003` | Console | Credential expired |
 | `4004` | Console | This Console is not (or no longer) the active instance - reconnect, a load balancer may route to the active one |
 
@@ -244,7 +244,7 @@ When a connection closes, every request still waiting on it fails on the Console
 ### 5.1 Encoding rules
 
 - JSON, UTF-8. Field names are exactly as listed (camelCase). The Java implementations always write every field, including `null` ones; a receiver MUST NOT require that.
-- Enum values are their upper-case names as strings (e.g. `"USER"`). Numbers are never accepted for enums.
+- Enum values are their upper-case names as strings (e.g. `"USER"`). Senders MUST send the names. Receivers differ for numbers (checked 2026-12-15): the Console rejects a number for an enum (`400`); the Java SDK (0.1.14 / 0.1.15, Jackson default) reads a number that is the position of a known value as that value (e.g. `dataRoutingPolicy: 1` = `INTERNAL_ONLY`) and rejects a number out of range like an unknown name (`executionLocation`: read as `null`, not local); the Python example Router rejects numbers (`400`). An unknown value never becomes a more permissive one.
 - UUIDs are canonical strings. Instants are ISO-8601 UTC strings. Decimal metrics are JSON numbers.
 - **[CURRENT] Receivers ignore unknown fields** (both Java implementations; the Python example uses `extra="ignore"`). A Node MUST do the same.
 - A missing field is read as `null`. Lists that are `null` or missing are read as empty lists where noted below.
