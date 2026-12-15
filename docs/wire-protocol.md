@@ -203,6 +203,13 @@ Heartbeat and cancel:
 
 The Java SDK also sends WebSocket pings and reconnects if it receives nothing at all for 30 s.
 
+**[CURRENT]** `HEALTH` / `HEALTH_ACK` contract (no message change - Console 0.4.0 applies HEALTH off the connection's receive path):
+- A `HEALTH` is a full snapshot of the Node's state (status, runtime, capabilities). A newer one replaces an older one completely; nothing is lost when an older one is skipped.
+- `HEALTH_ACK` (`requestId: null`) means "a HEALTH from this connection was accepted"; it does not identify which one. A Node MUST NOT expect one `HEALTH_ACK` per `HEALTH`.
+- A Console MAY replace a `HEALTH` that is still waiting to be applied with a newer one from the same Node, and MAY drop a `HEALTH` when it cannot apply it (its processing queue is full, the connection was closed or replaced, or it is not the active instance). A replaced or dropped `HEALTH` gets no `HEALTH_ACK` and no `ERROR`; the Node's next `HEALTH` is applied as usual, and the `health-timeout` above still applies.
+- An applied `HEALTH` gets its `HEALTH_ACK` after it was applied (as before). A `HEALTH` rejected because the Node is unknown or applying it failed gets the `ERROR` of §4.9 after the attempt. Both may arrive after later messages on the same connection (for example a reply to a `REQUEST`); a malformed `HEALTH` is still answered at once.
+- Older Consoles applied each `HEALTH` before reading the next message and acknowledged every accepted one; both behaviours fit this contract. The Java SDK does not act on `HEALTH_ACK`.
+
 ### 4.7 CANCEL
 
 **[CURRENT]** The Console sends `CANCEL` (once) when it stops waiting: timeout, deadline, client cancellation of a stream, or a broken stream sequence. A Node SHOULD stop the work. `CANCEL` is idempotent and a `CANCEL` for an unknown or finished `requestId` MUST be ignored. Replies after `CANCEL`:
