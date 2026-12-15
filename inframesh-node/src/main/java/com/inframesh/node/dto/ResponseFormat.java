@@ -1,5 +1,8 @@
 package com.inframesh.node.dto;
 
+import com.inframesh.node.enums.WireEnumDeserializer;
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 import com.inframesh.node.enums.NodeCapability;
 import tools.jackson.databind.JsonNode;
 
@@ -27,6 +30,7 @@ public record ResponseFormat(
 
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
 
+    @JsonDeserialize(using = WireEnumDeserializer.class)
     public enum Type {
         TEXT,
         JSON_OBJECT,

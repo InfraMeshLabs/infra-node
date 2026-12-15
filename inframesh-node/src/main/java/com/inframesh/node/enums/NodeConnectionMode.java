@@ -1,8 +1,11 @@
 package com.inframesh.node.enums;
 
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 /**
  * How Console and a node communicate.
  */
+@JsonDeserialize(using = WireEnumDeserializer.class)
 public enum NodeConnectionMode {
 
     /**

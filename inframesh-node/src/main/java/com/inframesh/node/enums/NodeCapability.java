@@ -1,5 +1,7 @@
 package com.inframesh.node.enums;
 
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.Set;
@@ -40,6 +42,7 @@ import java.util.Set;
  * Like the formats they cover {@code invoke} and {@code stream}. None of them says anything about formats together with
  * tools - that stays {@link #STRUCTURED_OUTPUT_WITH_TOOLS}. {@link com.inframesh.node.connection.ToolCallingGuard} applies them.
  */
+@JsonDeserialize(using = WireEnumDeserializer.class)
 public enum NodeCapability {
     STRUCTURED_OUTPUT_JSON_OBJECT,
     STRUCTURED_OUTPUT_JSON_SCHEMA,

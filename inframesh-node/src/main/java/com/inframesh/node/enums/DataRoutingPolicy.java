@@ -1,10 +1,13 @@
 package com.inframesh.node.enums;
 
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 /**
  * Team-level rule for which Workers an AI_ROUTER Router may pick, sent by Console in
  * {@link com.inframesh.node.dto.router.RoutingRequest#dataRoutingPolicy()}.
  * {@code privateData=true} always wins: it restricts to LOCAL-only Workers under every policy.
  */
+@JsonDeserialize(using = WireEnumDeserializer.class)
 public enum DataRoutingPolicy {
 
     /**

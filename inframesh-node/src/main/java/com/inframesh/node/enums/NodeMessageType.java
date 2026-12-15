@@ -1,5 +1,7 @@
 package com.inframesh.node.enums;
 
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 /**
  * Identifies a message exchanged over a persistent node connection.
  *
@@ -12,6 +14,7 @@ package com.inframesh.node.enums;
  * Streaming       STREAM_REQUEST ─▶ STREAM_CHUNK* ─▶ STREAM_COMPLETE | STREAM_ERROR
  * </pre>
  */
+@JsonDeserialize(using = WireEnumDeserializer.class)
 public enum NodeMessageType {
     CONNECT,
     CONNECT_ACK,
