@@ -31,6 +31,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -245,10 +248,29 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
             return;
         }
 
-        // join() waits for this send to complete before releasing the lock for the next one.
+        // join() waits for this send to complete before releasing the lock for the next one. AU-09: the wait is bounded by
+        // response-timeout - a Console that accepts the connection but never drains it used to block this send (and, waiting for this
+        // lock, the heartbeat on the single connection scheduler, so the response-timeout check and request deadline timers) forever.
+        // Past the bound the connection is aborted and the normal disconnect / reconnect path runs. response-timeout 0 keeps the old,
+        // unbounded wait. join() is kept (not an interruptible get): an interrupted request thread must not release the lock while its
+        // send is still in progress.
         synchronized (sendLock) {
             try {
-                ws.sendText(jsonMapper.writeValueAsString(message), true).join();
+                CompletableFuture<WebSocket> sending = ws.sendText(jsonMapper.writeValueAsString(message), true);
+                Duration bound = properties.getOutbound().getResponseTimeout();
+                if (bound != null && !bound.isZero() && !bound.isNegative()) {
+                    sending = sending.orTimeout(bound.toMillis(), TimeUnit.MILLISECONDS);
+                }
+                sending.join();
+            } catch (CompletionException e) {
+                if (e.getCause() instanceof TimeoutException) {
+                    log.warn("Could not send to InfraMesh Console within {}ms - closing the connection and reconnecting. type={}",
+                            properties.getOutbound().getResponseTimeout().toMillis(), message.type());
+                    ws.abort();
+                    handleDisconnected(ws);
+                } else {
+                    log.warn("Failed to send message over outbound connection, type={}", message.type(), e);
+                }
             } catch (RuntimeException e) {
                 log.warn("Failed to send message over outbound connection, type={}", message.type(), e);
             }

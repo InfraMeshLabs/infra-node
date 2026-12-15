@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -455,6 +456,28 @@ class WebSocketOutboundNodeConnectionTest {
     }
 
     @Test
+    void consoleThatStopsReading_doesNotBlockTheConnectionForever() throws Exception {
+        // AU-09: a send that cannot complete (the Console accepts the connection but never drains it) used to wait without bound while
+        // holding the send lock - the heartbeat then blocked on that lock on the single connection scheduler, so the response-timeout
+        // check (and request deadline timers) never ran again. Now a send gets responseTimeout to complete; past it the connection is
+        // aborted and the normal reconnect path runs.
+        server = new FakeConsoleServer();
+        connection = newConnection(options(server.baseUrl()).heartbeat(Duration.ofMillis(100)).responseTimeout(Duration.ofMillis(500))
+                .reconnect(Duration.ofMillis(50), Duration.ofMillis(200)));
+        connection.connect();
+        awaitState(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+
+        server.stopReading();
+        String large = "x".repeat(32 * 1024 * 1024);
+        CompletableFuture<Void> blockedSend = CompletableFuture.runAsync(() -> connection.send(
+                NodeEnvelope.create(NodeMessageType.HEALTH, UUID.randomUUID(), null, java.util.Map.of("padding", large))));
+
+        assertThat(server.awaitHandshakeHeaders(10)).as("the stuck connection was given up and a new one opened").isNotNull();
+        blockedSend.get(10, TimeUnit.SECONDS);   // the sender is released too
+    }
+
+        @Test
     void responseTimeoutZero_disablesTheCheck() throws Exception {
         server = new FakeConsoleServer();
         server.freeze();

@@ -47,6 +47,8 @@ final class FakeConsoleServer implements AutoCloseable {
     private volatile CountDownLatch handshakeGate = new CountDownLatch(0);
     private volatile Socket currentSocket;
     private volatile boolean frozen;
+    // AU-09: stops reading the socket at all (frames pile up in the TCP buffers until the sender blocks).
+    private volatile boolean stopReading;
     // When set, every handshake is answered with this HTTP status (and Retry-After, if given) instead of 101.
     private volatile int rejectStatus;
     private volatile String rejectRetryAfter;
@@ -123,7 +125,13 @@ final class FakeConsoleServer implements AutoCloseable {
 
             InputStream in = socket.getInputStream();
             String text;
-            while ((text = readTextFrame(in, out)) != null) {
+            while (true) {
+                while (stopReading) {
+                    Thread.sleep(10);
+                }
+                if ((text = readTextFrame(in, out)) == null) {
+                    break;
+                }
                 receivedTextFrames.offer(text);
             }
         } catch (Exception e) {
@@ -236,6 +244,15 @@ final class FakeConsoleServer implements AutoCloseable {
     /** Stops answering Pings (the TCP connection and frame reading stay) - a paused / frozen Console. */
     void freeze() {
         frozen = true;
+    }
+
+    /** Stops reading the socket entirely (AU-09: a Console that accepts but never drains the connection). */
+    void stopReading() {
+        stopReading = true;
+    }
+
+    void resumeReading() {
+        stopReading = false;
     }
 
     void unfreeze() {
