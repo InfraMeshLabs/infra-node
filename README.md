@@ -1012,6 +1012,12 @@ ships as `0.1.15`. Changes:
   (`ModelInfo` - `null` is "unknown, not local"). Fields that decide what a request does or who may do it - `role`,
   `toolChoice.mode`, `responseFormat.type`, `dataRoutingPolicy`, `nodeType` - still reject unknown values. Only these
   per-field rules changed; no mapper setting was relaxed. A receiver on `0.1.14` or older still rejects unknown values.
+- **Wire input change: enum values are read by name only** (AU-14). A JSON number, a numeric string (`"1"`), a negative or an
+  out-of-range number in any SDK enum field is rejected (`MismatchedInputException`), also in the fields above that read unknown
+  names as `null`. `0.1.14` read an in-range number as the value at that position. Names, `null`, missing fields and the
+  unknown-name rules are unchanged; this matches the Console. It is applied with `@JsonDeserialize` on the SDK enums only -
+  your `ObjectMapper` settings and your own enums are not changed. Java source / binary: no public signature changed (one new
+  public class `com.inframesh.node.enums.WireEnumDeserializer`, used by Jackson, not an API to call).
 - Settings prefix `inframesh.node.*` for `api-key`, `capabilities`, `public-paths` with `infra.node.*` as an alias
   ([Settings prefix](#settings-prefix-since-0115)).
 - `org.reactivestreams:reactive-streams` is now an `api` dependency, so implementing `NodeStreamRequestHandler` (which returns
