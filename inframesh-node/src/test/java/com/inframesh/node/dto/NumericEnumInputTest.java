@@ -1,5 +1,6 @@
 package com.inframesh.node.dto;
 
+import com.inframesh.node.dto.connection.NodeEnvelope;
 import com.inframesh.node.dto.registration.NodeRegistrationRequest;
 import com.inframesh.node.dto.router.DirectRouteCancelResponse;
 import com.inframesh.node.dto.router.ModelInfo;
@@ -9,8 +10,13 @@ import com.inframesh.node.enums.ChatRole;
 import com.inframesh.node.enums.DataRoutingPolicy;
 import com.inframesh.node.enums.ExecutionLocation;
 import com.inframesh.node.enums.FinishReason;
+import com.inframesh.node.enums.NodeCapability;
+import com.inframesh.node.enums.NodeConnectionMode;
+import com.inframesh.node.enums.NodeConnectionState;
+import com.inframesh.node.enums.NodeMessageType;
 import com.inframesh.node.enums.NodeStatus;
 import com.inframesh.node.enums.NodeType;
+import com.inframesh.node.enums.ToolChoiceMode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.DeserializationFeature;
@@ -65,6 +71,10 @@ class NumericEnumInputTest {
                     v -> ((NodeHealthResponse) v).status(), NodeStatus.UP, "\"UP\""),
             new Field("ModelInfo.executionLocation (fail-closed, unknown = null)", "{\"modelName\":\"m\",\"executionLocation\":%s}", ModelInfo.class,
                     v -> ((ModelInfo) v).executionLocation(), ExecutionLocation.LOCAL, "\"LOCAL\""),
+            new Field("ToolChoice.mode (request, strict)", "{\"messages\":[],\"toolChoice\":{\"mode\":%s}}", WorkerRequest.class,
+                    v -> ((WorkerRequest) v).toolChoice().mode(), ToolChoiceMode.REQUIRED, "\"REQUIRED\""),
+            new Field("NodeEnvelope.type (envelope)", "{\"type\":%s}", NodeEnvelope.class,
+                    v -> ((NodeEnvelope<?>) v).type(), NodeMessageType.HEALTH, "\"HEALTH\""),
             new Field("DirectRouteCancelResponse.status", "{\"status\":%s}", DirectRouteCancelResponse.class,
                     v -> ((DirectRouteCancelResponse) v).status(), DirectRouteCancelResponse.Status.values()[0],
                     "\"" + DirectRouteCancelResponse.Status.values()[0].name() + "\""));
@@ -79,6 +89,22 @@ class NumericEnumInputTest {
                 for (String number : NUMBERS) {
                     String json = field.jsonTemplate().formatted(number);
                     assertThatThrownBy(() -> mapper.readValue(json, field.type())).as(field.name() + " <- " + number)
+                            .isInstanceOf(MismatchedInputException.class);
+                }
+            }
+        }
+    }
+
+    // Enums without a wire DTO field (capabilities travel as strings; connection mode / state are local) - read directly.
+    @Test
+    @DisplayName("enums read directly (no DTO field): NodeCapability / NodeConnectionMode / NodeConnectionState - numbers rejected, names read")
+    void directlyReadEnums_rejectNumbers() {
+        for (JsonMapper mapper : MAPPERS) {
+            for (Class<? extends Enum<?>> type : List.<Class<? extends Enum<?>>>of(NodeCapability.class, NodeConnectionMode.class, NodeConnectionState.class)) {
+                Enum<?> first = type.getEnumConstants()[0];
+                assertThat(mapper.readValue("\"" + first.name() + "\"", type)).as(type.getSimpleName()).isEqualTo(first);
+                for (String number : NUMBERS) {
+                    assertThatThrownBy(() -> mapper.readValue(number, type)).as(type.getSimpleName() + " <- " + number)
                             .isInstanceOf(MismatchedInputException.class);
                 }
             }
