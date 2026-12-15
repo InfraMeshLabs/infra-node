@@ -48,8 +48,15 @@ public class NvidiaGpuHealthCollector implements GpuHealthCollector {
         }
     }
 
+    // AU-04: one nvidia-smi per interval at most (concurrent health requests share it).
+    private final RecentReading<List<GpuInfo>> recentGpus = new RecentReading<>();
+
     @Override
     public List<GpuInfo> getGpuInfo() {
+        return recentGpus.get(this::readGpuInfo);
+    }
+
+    private List<GpuInfo> readGpuInfo() {
         Process process = null;
 
         try {

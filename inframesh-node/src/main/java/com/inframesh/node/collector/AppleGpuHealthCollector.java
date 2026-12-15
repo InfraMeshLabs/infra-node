@@ -21,6 +21,8 @@ public class AppleGpuHealthCollector implements GpuHealthCollector {
     private static final Pattern UTILIZATION_PATTERN = Pattern.compile("\"Device Utilization %\"\\s*=\\s*(\\d+)");
 
     private final SystemHealthCollector systemHealthCollector;
+    // AU-04: one ioreg per interval at most (concurrent health requests share it).
+    private final RecentReading<Double> recentUsage = new RecentReading<>();
 
     public AppleGpuHealthCollector(SystemHealthCollector systemHealthCollector) {
         this.systemHealthCollector = systemHealthCollector;
@@ -35,8 +37,9 @@ public class AppleGpuHealthCollector implements GpuHealthCollector {
 
     @Override
     public List<GpuInfo> getGpuInfo() {
-        String name = systemHealthCollector.getCpuInfo().name() + " GPU";
-        Double usage = resolveUsage();
+        // The name only - reading the CPU usage here as well would take a second sample (AU-04).
+        String name = systemHealthCollector.cpuName() + " GPU";
+        Double usage = recentUsage.get(this::resolveUsage);
 
         return List.of(new GpuInfo(0, name, usage, null, null, null));
     }
