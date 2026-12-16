@@ -58,7 +58,7 @@ A Router is optional when Console uses a built-in routing strategy.
 
 `infra-node` acts as the common communication contract between InfraMesh components.
 
-The language-neutral wire format (DIRECT HTTP, OUTBOUND WebSocket, message fields, capabilities and compatibility rules) is described in [docs/wire-protocol.md](docs/wire-protocol.md) - a **DRAFT** for implementing a Node without this SDK; it is frozen together with the SDK `1.0` contract.
+The language-neutral wire format (DIRECT HTTP, OUTBOUND WebSocket, message fields, capabilities and compatibility rules) is described in [docs/wire-protocol.md](docs/wire-protocol.md) - the reference for implementing a Node without this SDK. Its content is frozen as the SDK `1.0` wire contract (2026-12-14); no `1.0` artifact has been released yet.
 
 ```text
 Common Protocol
@@ -877,10 +877,6 @@ Health information may include:
 - GPU utilization (the GPU command runs at most once per second)
 - GPU memory
 - Active requests
-- Queue size
-- Average latency
-- Throughput
-- Uptime
 
 CPU-only nodes are supported.
 
@@ -907,6 +903,8 @@ Since `0.1.11` the check is **fail-closed** and identical on Servlet (Spring MVC
 - CORS preflight (`OPTIONS`) requests are not an exception: nodes are called by Console, not by browsers.
 - A separate Spring Boot management port (`management.server.port`) is served outside this filter. Bind it to a private
   address or firewall it; endpoints on the application port (including `/actuator/**`) need the key unless listed.
+
+The key is a UUID - the one Console issues when a DIRECT node is created (or its key is rotated); a value that is not a UUID fails startup.
 
 ```yaml
 infra:
@@ -1178,7 +1176,7 @@ The `0.x` release line represents the active development phase of the SDK. Publi
 
 Console, Router, and Worker should use compatible `infra-node` versions because the SDK defines their shared communication contracts.
 
-The SDK version is not sent on the wire; feature support is decided by declared capabilities and `capabilityRevision` (see [docs/wire-protocol.md](docs/wire-protocol.md#2-versions)).
+The SDK version is never negotiated (since `0.1.15` it is sent only in the diagnostic `X-Infra-Node-Sdk-Version` handshake header, which Console only logs); feature support is decided by declared capabilities and `capabilityRevision` (see [docs/wire-protocol.md](docs/wire-protocol.md#2-versions)).
 
 ## Related Projects
 
