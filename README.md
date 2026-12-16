@@ -702,6 +702,29 @@ NodeStreamRequestHandler<WorkerRequest, ChatStreamResponse> outboundStreamReques
 This needs `org.reactivestreams:reactive-streams` on the classpath (already there with Reactor /
 WebFlux). Nodes that register no `NodeStreamRequestHandler` do not need it.
 
+### Cancellation and your runtime
+
+The SDK delivers a cancel with standard Java / Reactive Streams means and adds no cancel hook of its own:
+
+| Request | Signal your code receives | Raised by |
+| --- | --- | --- |
+| OUTBOUND `REQUEST` (`NodeRequestHandler`) | The handler's thread is **interrupted**. A request cancelled before it started never reaches the handler. | `CANCEL`, the request deadline (`timeoutMillis`) running out, the connection being lost, `disconnect()` / shutdown |
+| OUTBOUND `STREAM_REQUEST` (`NodeStreamRequestHandler`) | **`Subscription.cancel()`** on your publisher (cancelled right after subscribing if the cancel came first) | `CANCEL`, the connection being lost, shutdown |
+| DIRECT | Whatever your web framework does when the HTTP connection closes; Routers can also use [DIRECT route cancel](#direct-route-cancel-since-0112) | Console closing the HTTP request |
+
+- **A signal is not a stop.** The SDK never stops a thread forcibly or calls the runtime itself. Whether the model stops
+  generating depends on your adapter turning the signal into a cancel of the runtime call - closing an HTTP connection to the
+  runtime does not necessarily stop the computation on the runtime's side.
+- Your adapter's job: react to the interrupt (blocking I/O that ignores interrupts, such as a plain socket read, keeps running)
+  or to the Reactive Streams cancel, cancel the runtime call (for example the HTTP client's call), and release what it holds - in a
+  `finally` / `doFinally` that runs on normal completion, failure and cancel alike.
+- A cancelled `REQUEST` ends with `ERROR` code `CANCELLED` only once your handler returns, and stays counted in `activeRequests`
+  until then; a stream ends without a further message. A repeated cancel, or a cancel after the request finished, does nothing.
+- Example: `CancellableOpenAiCalls` in the
+  [worker-stream-example](https://github.com/InfraMeshLabs/infra-worker/tree/main/worker-stream-example) cancels the underlying
+  OkHttp call on an interrupt (invoke) or a `Flux` cancel (stream); with it, cancelling stopped the Ollama / OpenAI-compatible
+  HTTP call. Stopping the computation inside vLLM or an ONNX runtime has not been verified.
+
 ### Active requests
 
 `NodeHealthResponse.runtime.activeRequests` is the number of requests the Worker is running
