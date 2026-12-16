@@ -54,10 +54,18 @@ final class FakeConsoleServer implements AutoCloseable {
     private volatile String rejectRetryAfter;
     private final AtomicInteger pings = new AtomicInteger();
 
+    private final String scheme;
+
     FakeConsoleServer() throws IOException {
         // Bound to 127.0.0.1, the address baseUrl() hands to the client. A wildcard bind could share its port with another
         // listener bound to 127.0.0.1 (macOS, SO_REUSEADDR), and the client would then reach that listener instead.
-        this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        this(new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")), "http");
+    }
+
+    /** A server on the given (e.g. TLS) socket, bound to 127.0.0.1; {@code scheme} is what {@link #baseUrl()} reports. */
+    FakeConsoleServer(ServerSocket serverSocket, String scheme) {
+        this.serverSocket = serverSocket;
+        this.scheme = scheme;
         executor.submit(this::acceptLoop);
     }
 
@@ -66,7 +74,7 @@ final class FakeConsoleServer implements AutoCloseable {
     }
 
     String baseUrl() {
-        return "http://127.0.0.1:" + port();
+        return scheme + "://127.0.0.1:" + port();
     }
 
     private void acceptLoop() {

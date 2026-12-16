@@ -15,6 +15,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import javax.net.ssl.SSLContext;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
@@ -90,7 +91,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     // Counts the REQUESTs being served; a detached counter nobody reads when they are not inference.
     private final ActiveRequestCounter requestCounter;
     private final ReconnectBackoff backoff;
-    private final HttpClient httpClient = HttpClient.newHttpClient();
+    private final HttpClient httpClient;
     private final JsonMapper jsonMapper = JsonMapper.shared();
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(daemonThreads("inframesh-outbound-connection"));
@@ -169,6 +170,24 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
                                            List<NodeMessageHandler> messageHandlers,
                                            Supplier<NodeHealthResponse> healthSource,
                                            ActiveRequestCounter activeRequestCounter) {
+        this(properties, requestHandler, streamRequestHandler, messageHandlers, healthSource, activeRequestCounter, null);
+    }
+
+    /**
+     * @param sslContext TLS settings for this connection only - trust material for Console's certificate (e.g. a private
+     *                   CA) and, for mutual TLS, the client certificate; {@code null} uses the JVM default, as the other
+     *                   constructors do. Hostname and certificate verification stay on. Spring Boot applications set
+     *                   {@code inframesh.node.outbound.ssl-bundle} instead. Since 0.1.15.
+     */
+    public WebSocketOutboundNodeConnection(NodeConnectionProperties properties,
+                                           NodeRequestHandler<?, ?> requestHandler,
+                                           NodeStreamRequestHandler<?, ?> streamRequestHandler,
+                                           List<NodeMessageHandler> messageHandlers,
+                                           Supplier<NodeHealthResponse> healthSource,
+                                           ActiveRequestCounter activeRequestCounter,
+                                           SSLContext sslContext) {
+        // Only the SSLContext is replaced: no SSLParameters are set, so HttpClient keeps its HTTPS endpoint identification.
+        this.httpClient = sslContext == null ? HttpClient.newHttpClient() : HttpClient.newBuilder().sslContext(sslContext).build();
         this.properties = properties;
         this.requestHandler = requestHandler;
         this.messageHandlers = List.copyOf(messageHandlers);

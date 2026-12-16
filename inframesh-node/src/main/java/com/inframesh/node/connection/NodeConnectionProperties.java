@@ -105,6 +105,17 @@ public class NodeConnectionProperties {
         private Duration responseTimeout = Duration.ofSeconds(30);
 
         /**
+         * Name of a Spring Boot SSL bundle ({@code spring.ssl.bundle.*}) used for this connection's TLS only: its trust
+         * material verifies Console (or the reverse proxy in front of it, e.g. a private CA) and its key material, if
+         * any, is the client certificate presented for mutual TLS. Not set (default): the JVM default TLS settings, as
+         * before. An unknown bundle name, a bundle with {@code options} (ciphers / enabled protocols) or a non-TLS
+         * {@code console-url} fails startup - the setting is never silently ignored. Hostname and certificate
+         * verification stay on. The bundle is read once at startup: a changed certificate takes effect when the node
+         * restarts ({@code reload-on-update} does not apply to this connection). Since 0.1.15.
+         */
+        private String sslBundle;
+
+        /**
          * Reconnect backoff settings (exponential backoff with jitter).
          */
         private final Reconnect reconnect = new Reconnect();
@@ -131,6 +142,14 @@ public class NodeConnectionProperties {
 
         public void setResponseTimeout(Duration responseTimeout) {
             this.responseTimeout = responseTimeout;
+        }
+
+        public String getSslBundle() {
+            return sslBundle;
+        }
+
+        public void setSslBundle(String sslBundle) {
+            this.sslBundle = sslBundle;
         }
 
         public Reconnect getReconnect() {
