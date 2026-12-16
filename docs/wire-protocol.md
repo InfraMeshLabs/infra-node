@@ -1,6 +1,6 @@
 # InfraMesh Node Wire Protocol
 
-**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
+**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14; 2026-12-16: one optional diagnostic handshake header added within the [compatibility rules](#8-compatibility-rules) - §4.2). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
 
 Each rule carries one of these labels:
 
@@ -37,7 +37,7 @@ There are three separate version numbers. Do not treat one as another.
 
 | Version | Where it appears | What it means |
 |---|---|---|
-| **SDK artifact version** (e.g. `0.1.14`) | Maven coordinate `io.github.inframeshai:inframesh-node` | The Java library release. It is **never sent on the wire**. A non-Java Node has no SDK version. |
+| **SDK artifact version** (e.g. `0.1.14`) | Maven coordinate `io.github.inframeshai:inframesh-node` | The Java library release. Up to `0.1.14` it is never sent on the wire. **[0.1.15 - unpublished]** The Java SDK sends it only in the optional, diagnostic handshake header `X-Infra-Node-Sdk-Version` (§4.2) - never negotiated and never used to decide anything. A non-Java Node has no SDK version. |
 | **Wire protocol version** | The `v1` in `/ws/v1/nodes/connect`, `/api/v1/...` | The overall message format and transport. Only `v1` exists. An incompatible change would need a new path; none is planned. The DIRECT `/api/v2/...` and `/api/v3/...` paths are **feature paths inside wire protocol v1** (§3.3), not new protocol versions. |
 | **Capability revision** (`capabilityRevision` in Health, §6.2) | Health response | The meaning of the `capabilities` list. Currently `2`. |
 
@@ -120,6 +120,8 @@ All bodies are `application/json` (UTF-8) unless stated.
 X-Infra-Node-Id: 00000000-0000-4000-8000-000000000001
 X-Infra-Node-Credential: example-credential-not-real
 ```
+
+**[0.1.15 - unpublished]** The Java SDK also sends `X-Infra-Node-Sdk-Version: 0.1.15` (optional, diagnostic only - added 2026-12-16 as the only change to the frozen content: one optional header, no message, field or capability change). A Node MAY send it (at most 64 characters of `0-9 A-Z a-z . + -`) or leave it out. The Console (0.4.0) only writes a valid value into its connection log; a missing or invalid value is ignored, and it never affects authentication, authorization, routing or whether the connection is accepted. Older Consoles ignore it.
 
 The credential is never sent in a query parameter or inside messages. Handshake results: `101` connected; `401` unknown node, wrong / revoked / expired credential, or the Node is not registered as OUTBOUND; `429` + `Retry-After` (rate limited); `503` (this Console is not the active instance, or its rate-limit store is unavailable).
 
@@ -233,7 +235,7 @@ When a connection closes, every request still waiting on it fails on the Console
 
 **[CURRENT, up to 0.1.14]** The Java SDK reconnects after any close, with random backoff between 1 s and min(1 s × 2ⁿ, 30 s), resetting after a successful connect. It does not distinguish close codes (it also retries after `401` / `4002` / `4003`).
 
-**[0.1.15 - unpublished]** The Java SDK distinguishes the signal (client behaviour only - no message or code changes): `4002` / `4003` / handshake `401` retry only after a long delay (default 5 min + 0-10% jitter); `4000` stops reconnecting (another process holds the Node identity); handshake `429` waits at least a valid `Retry-After` (seconds or HTTP date, capped at the long delay, never below the backoff); `4004`, handshake `503` and everything else keep the backoff. Only the current connection's close counts - a late close of an older connection is ignored.
+**[0.1.15 - unpublished]** The Java SDK distinguishes the signal (client behaviour only - no message or code changes): `4002` / `4003` / handshake `401` retry only after a long delay (default 5 min + 0-10% jitter); `4000` stops reconnecting (another process holds the Node identity); handshake `429` waits at least a valid `Retry-After` (seconds or HTTP date, capped at the long delay, never below the backoff); `4004`, handshake `503` and everything else keep the backoff. Only the current connection's close counts - a late close of an older connection is ignored. The first reconnect after a loss is jittered too: random between `initial-delay` and min(2 × `initial-delay`, `max-delay`) - 1-2 s with the defaults - instead of exactly 1 s; later attempts keep the backoff above.
 
 ### 4.9 Errors sent by the Console
 
