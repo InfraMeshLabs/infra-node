@@ -48,6 +48,7 @@ class OutboundSslBundleTest {
         issue("other-ca", "foreign-client", null);
         trustStore("ca");
         trustStore("other-ca");
+        pem("client");
     }
 
     @AfterEach
@@ -108,6 +109,35 @@ class OutboundSslBundleTest {
         });
     }
 
+    // PEM bundles (spring.ssl.bundle.pem.*) - same contract as the PKCS12 cases above, through the same SslBundle API.
+
+    @Test
+    void pemBundle_trustsThePrivateCa_withTheUsualHandshakeHeaders() throws Exception {
+        startServer("server", false);
+        run(pemBundle(null), connection -> {
+            Map<String, String> headers = awaitHandshake();
+            assertThat(headers.get(WebSocketOutboundNodeConnection.NODE_CREDENTIAL_HEADER)).isEqualTo("test-credential");
+            assertThat(headers.get(WebSocketOutboundNodeConnection.SDK_VERSION_HEADER)).isEqualTo(WebSocketOutboundNodeConnection.SDK_VERSION);
+            awaitConnected(connection);
+        });
+    }
+
+    @Test
+    void pemBundle_keepsHostnameVerification() throws Exception {
+        startServer("wrong-host", false);
+        run(pemBundle(null), connection -> assertHandshakeFails(connection));
+    }
+
+    @Test
+    void pemBundle_presentsItsClientCertificateForMutualTls() throws Exception {
+        startServer("server", true);
+        run(pemBundle("client"), connection -> {
+            assertThat(awaitHandshake()).as("PEM client certificate accepted").isNotNull();
+            awaitConnected(connection);
+        });
+        run(pemBundle(null), connection -> assertHandshakeFails(connection));
+    }
+
     @Test
     void unknownBundle_failsStartup() {
         runner("https://127.0.0.1:1", List.of("inframesh.node.outbound.ssl-bundle=missing"))
@@ -163,6 +193,31 @@ class OutboundSslBundleTest {
             properties.add("spring.ssl.bundle.jks.outbound.keystore.type=PKCS12");
         }
         return properties;
+    }
+
+    private static List<String> pemBundle(String client) {
+        List<String> properties = new ArrayList<>(List.of(
+                "inframesh.node.outbound.ssl-bundle=outbound",
+                "spring.ssl.bundle.pem.outbound.truststore.certificate=file:" + dir.resolve("ca.pem")));
+        if (client != null) {
+            properties.add("spring.ssl.bundle.pem.outbound.keystore.certificate=file:" + dir.resolve(client + "-chain.pem"));
+            properties.add("spring.ssl.bundle.pem.outbound.keystore.private-key=file:" + dir.resolve(client + "-key.pem"));
+        }
+        return properties;
+    }
+
+    /** Writes the keytool-made key pair as PEM (certificate chain + unencrypted PKCS#8 key) - JDK only, temp dir only. */
+    private static void pem(String name) throws Exception {
+        KeyStore store = load(name);
+        java.util.Base64.Encoder base64 = java.util.Base64.getMimeEncoder(64, "\n".getBytes());
+        StringBuilder chain = new StringBuilder();
+        for (java.security.cert.Certificate certificate : store.getCertificateChain(name)) {
+            chain.append("-----BEGIN CERTIFICATE-----\n").append(base64.encodeToString(certificate.getEncoded())).append("\n-----END CERTIFICATE-----\n");
+        }
+        Files.writeString(dir.resolve(name + "-chain.pem"), chain);
+        byte[] key = store.getKey(name, PASSWORD.toCharArray()).getEncoded();
+        Files.writeString(dir.resolve(name + "-key.pem"),
+                "-----BEGIN PRIVATE KEY-----\n" + base64.encodeToString(key) + "\n-----END PRIVATE KEY-----\n");
     }
 
     private void startServer(String certificate, boolean needClientAuth) throws Exception {
