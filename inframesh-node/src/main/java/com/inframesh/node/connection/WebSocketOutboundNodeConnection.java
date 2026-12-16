@@ -16,6 +16,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import javax.net.ssl.SSLContext;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
@@ -24,6 +26,7 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -80,6 +83,10 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     static final String NODE_ID_HEADER = "X-Infra-Node-Id";
     static final String NODE_CREDENTIAL_HEADER = "X-Infra-Node-Credential";
     static final String CONNECT_PATH = "/ws/v1/nodes/connect";
+    // Optional, diagnostic only (I3): Console logs it when it accepts the connection and never decides anything by it.
+    static final String SDK_VERSION_HEADER = "X-Infra-Node-Sdk-Version";
+    // null when the build-generated resource is missing or unreadable - the header is then left out; it never fails a connect.
+    static final String SDK_VERSION = readSdkVersion();
 
     private static final TypeReference<NodeEnvelope<JsonNode>> ENVELOPE_TYPE = new TypeReference<>() {
     };
@@ -355,10 +362,13 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
             // The credential travels only in this handshake header - never in the URL, an
             // envelope, a heartbeat payload, a log line or an exception message.
-            httpClient.newWebSocketBuilder()
+            WebSocket.Builder handshake = httpClient.newWebSocketBuilder()
                     .header(NODE_ID_HEADER, String.valueOf(properties.getNodeId()))
-                    .header(NODE_CREDENTIAL_HEADER, properties.getCredential())
-                    .buildAsync(buildConnectUri(), new ConnectionListener())
+                    .header(NODE_CREDENTIAL_HEADER, properties.getCredential());
+            if (SDK_VERSION != null) {
+                handshake.header(SDK_VERSION_HEADER, SDK_VERSION);
+            }
+            handshake.buildAsync(buildConnectUri(), new ConnectionListener())
                     .whenComplete((ws, error) -> {
                         connecting.set(false);
                         if (error != null) {
@@ -472,6 +482,21 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         if (task != null) {
             task.cancel(false);
             reconnectTask = null;
+        }
+    }
+
+    static String readSdkVersion() {
+        try (InputStream in = WebSocketOutboundNodeConnection.class.getResourceAsStream("sdk-version.properties")) {
+            if (in == null) {
+                return null;
+            }
+            Properties resource = new Properties();
+            resource.load(in);
+            String version = resource.getProperty("version");
+            // An unexpanded "${version}" (resources copied without the build) is no version.
+            return version != null && version.matches("[0-9A-Za-z.+-]{1,64}") ? version : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
     }
 

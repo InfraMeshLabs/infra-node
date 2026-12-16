@@ -91,6 +91,8 @@ class WebSocketOutboundNodeConnectionTest {
         assertThat(headers).isNotNull();
         assertThat(headers.get("X-Infra-Node-Id")).isEqualTo(nodeId.toString());
         assertThat(headers.get("X-Infra-Node-Credential")).isEqualTo(credential);
+        // I3: the build's own version, from the generated resource (no copy of the version string in the code).
+        assertThat(headers.get("X-Infra-Node-Sdk-Version")).isEqualTo(System.getProperty("inframesh.sdk.version")).isNotBlank();
 
         awaitState(NodeConnectionState.CONNECTED);
         assertThat(connection.isConnected()).isTrue();

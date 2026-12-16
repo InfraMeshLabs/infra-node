@@ -24,6 +24,20 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-actuator'
 }
 
+// The SDK version, written once here and read at runtime (SdkVersion) - from the JAR and from a Composite Build's resources alike.
+tasks.named('processResources') {
+    def sdkVersion = project.version.toString()
+    inputs.property('sdkVersion', sdkVersion)
+    filesMatching('com/inframesh/node/connection/sdk-version.properties') {
+        expand(version: sdkVersion)
+    }
+}
+
+// Lets the tests compare the header with the build's version instead of a second copy of it.
+tasks.named('test') {
+    systemProperty 'inframesh.sdk.version', project.version.toString()
+}
+
 // Lets spring-boot-configuration-processor merge
 // META-INF/additional-spring-configuration-metadata.json into the generated metadata.
 tasks.named('compileJava') {
