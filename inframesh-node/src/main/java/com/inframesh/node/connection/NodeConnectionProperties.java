@@ -105,7 +105,7 @@ public class NodeConnectionProperties {
         private Duration responseTimeout = Duration.ofSeconds(30);
 
         /**
-         * Reconnect backoff settings (exponential backoff with full jitter).
+         * Reconnect backoff settings (exponential backoff with jitter).
          */
         private final Reconnect reconnect = new Reconnect();
 
@@ -140,7 +140,8 @@ public class NodeConnectionProperties {
         public static class Reconnect {
 
             /**
-             * Minimum delay before a reconnect attempt, and the base of the exponential backoff.
+             * Minimum delay before a reconnect attempt, and the base of the exponential backoff. Every reconnect waits a
+             * random delay of at least this - the first one up to twice this (capped at {@code max-delay}).
              */
             private Duration initialDelay = Duration.ofSeconds(1);
 

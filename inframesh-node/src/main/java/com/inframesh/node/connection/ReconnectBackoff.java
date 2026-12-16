@@ -5,12 +5,14 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Exponential backoff with full jitter, bounded by a max delay.
+ * Exponential backoff with jitter, bounded by a max delay.
  *
- * Attempt {@code n} (0-based) waits a random delay in
- * {@code [initialDelay, min(initialDelay * 2^n, maxDelay)]}. The jitter spreads
- * reconnects of many nodes after a Console restart instead of having them all
- * hit Console at the same instant.
+ * Attempt {@code n} (0-based) waits a uniformly random delay in
+ * {@code [initialDelay, min(initialDelay * 2^max(n, 1), maxDelay)]} - attempt 0 and 1
+ * share the range {@code [initialDelay, min(2 * initialDelay, maxDelay)]} (1-2s with the
+ * defaults). {@code initialDelay} stays the minimum delay of every attempt. The jitter -
+ * including on the very first reconnect - spreads reconnects of many nodes after a Console
+ * restart instead of having them all hit Console at the same instant.
  */
 final class ReconnectBackoff {
 
@@ -38,6 +40,8 @@ final class ReconnectBackoff {
      * Upper bound of the jittered delay for the given 0-based attempt.
      */
     long upperBoundMillis(int attempt) {
+        // Attempt 0 is jittered too (B4-O1): with [initial, initial] every node dropped at the same instant retried at the same instant.
+        attempt = Math.max(attempt, 1);
         // Shifting by >= 63 overflows; by then the cap has long since been reached.
         if (attempt >= 62) {
             return maxMillis;

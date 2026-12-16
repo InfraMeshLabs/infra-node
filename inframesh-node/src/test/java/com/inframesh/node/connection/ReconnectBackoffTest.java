@@ -14,7 +14,7 @@ class ReconnectBackoffTest {
     void upperBound_growsExponentiallyFromInitialDelay() {
         ReconnectBackoff backoff = new ReconnectBackoff(Duration.ofMillis(100), Duration.ofSeconds(30));
 
-        assertThat(backoff.upperBoundMillis(0)).isEqualTo(100);
+        assertThat(backoff.upperBoundMillis(0)).as("first reconnect is jittered too").isEqualTo(200);
         assertThat(backoff.upperBoundMillis(1)).isEqualTo(200);
         assertThat(backoff.upperBoundMillis(2)).isEqualTo(400);
         assertThat(backoff.upperBoundMillis(5)).isEqualTo(3_200);
@@ -61,7 +61,38 @@ class ReconnectBackoffTest {
         backoff.reset();
 
         assertThat(backoff.attempts()).isZero();
-        assertThat(backoff.nextDelayMillis()).isEqualTo(100); // attempt 0: [100, 100]
+        assertThat(backoff.nextDelayMillis()).isBetween(100L, 200L); // attempt 0 again: [100, 200]
+        assertThat(backoff.attempts()).isEqualTo(1);
+    }
+
+    @Test
+    void firstDelay_isSpreadOverInitialToTwiceInitial_neverBelowInitial() {
+        // Fresh backoff per sample = the first reconnect of many nodes dropped at once (B4-O1).
+        long min = Long.MAX_VALUE;
+        long max = Long.MIN_VALUE;
+        for (int i = 0; i < 2_000; i++) {
+            long delay = new ReconnectBackoff(Duration.ofSeconds(1), Duration.ofSeconds(30)).nextDelayMillis();
+            assertThat(delay).isBetween(1_000L, 2_000L);
+            min = Math.min(min, delay);
+            max = Math.max(max, delay);
+        }
+        // Uniform over 1001 values: a 2,000-sample spread narrower than half the range has probability ~2^-2000.
+        assertThat(max - min).isGreaterThan(500);
+    }
+
+    @Test
+    void firstDelay_isCappedAtMaxDelay() {
+        ReconnectBackoff belowTwice = new ReconnectBackoff(Duration.ofMillis(100), Duration.ofMillis(150));
+        assertThat(belowTwice.upperBoundMillis(0)).isEqualTo(150);
+        for (int i = 0; i < 200; i++) {
+            assertThat(new ReconnectBackoff(Duration.ofMillis(100), Duration.ofMillis(150)).nextDelayMillis()).isBetween(100L, 150L);
+        }
+
+        // initial == max: no room to jitter - every attempt waits exactly that delay, as before.
+        ReconnectBackoff equal = new ReconnectBackoff(Duration.ofSeconds(1), Duration.ofSeconds(1));
+        for (int i = 0; i < 20; i++) {
+            assertThat(equal.nextDelayMillis()).isEqualTo(1_000);
+        }
     }
 
     @Test
