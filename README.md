@@ -706,6 +706,42 @@ NodeStreamRequestHandler<WorkerRequest, ChatStreamResponse> outboundStreamReques
 This needs `org.reactivestreams:reactive-streams` on the classpath (already there with Reactor /
 WebFlux). Nodes that register no `NodeStreamRequestHandler` do not need it.
 
+### Creating the connection yourself (without the auto-configuration)
+
+The auto-configuration wraps your `NodeRequestHandler` / `NodeStreamRequestHandler` beans in `ResponseFormatGuard` and
+`ToolCallingGuard` with the capabilities from `infra.node.capabilities`, so a request using a format or tools the node did not
+declare fails (`UNSUPPORTED_RESPONSE_FORMAT` / `UNSUPPORTED_TOOL_CALLING` / `UNSUPPORTED_TOOL_CHOICE`) before your handler runs.
+A `WebSocketOutboundNodeConnection` you construct yourself gets none of this: wrap the handlers the same way, format guard
+outside, with the same capability set your health report declares - and declare only what your handler really supports.
+
+```java
+import com.inframesh.node.connection.NodeRequestHandler;
+import com.inframesh.node.connection.NodeStreamRequestHandler;
+import com.inframesh.node.connection.ResponseFormatGuard;
+import com.inframesh.node.connection.ToolCallingGuard;
+import com.inframesh.node.connection.WebSocketOutboundNodeConnection;
+import com.inframesh.node.dto.ChatResponse;
+import com.inframesh.node.dto.ChatStreamResponse;
+import com.inframesh.node.dto.worker.WorkerRequest;
+import com.inframesh.node.enums.NodeCapability;
+
+Set<NodeCapability> capabilities = EnumSet.of(NodeCapability.TOOL_CALLING); // what the handlers really support
+
+NodeRequestHandler<WorkerRequest, ChatResponse> invoke = ResponseFormatGuard.wrap(
+        ToolCallingGuard.wrap(NodeRequestHandler.of(WorkerRequest.class, workerService::invoke), capabilities), capabilities);
+NodeStreamRequestHandler<WorkerRequest, ChatStreamResponse> stream = ResponseFormatGuard.wrap(
+        ToolCallingGuard.wrap(NodeStreamRequestHandler.of(WorkerRequest.class, workerService::stream), capabilities), capabilities);
+
+WebSocketOutboundNodeConnection connection = new WebSocketOutboundNodeConnection(
+        properties, invoke, stream, List.of(), healthSource, null, null); // healthSource reports the same capabilities
+connection.connect();
+```
+
+`ToolCallingGuard.wrap` leaves a Router handler (`RoutingRequest`) unchanged; `ResponseFormatGuard.wrap` guards both
+(`ROUTING_RESPONSE_SCHEMA_SENSITIVITY` for a Router). A DIRECT node's own endpoints call `check` instead - see
+[Formats together with tools](#formats-together-with-tools-since-019) and
+[Tool calling capabilities](#tool-calling-capabilities-since-0110).
+
 ### Cancellation and your runtime
 
 The SDK delivers a cancel with standard Java / Reactive Streams means and adds no cancel hook of its own:
