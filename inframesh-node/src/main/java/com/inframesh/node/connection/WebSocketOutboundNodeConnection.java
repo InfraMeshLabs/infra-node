@@ -315,8 +315,45 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     @Override
     public void start() {
         if (running.compareAndSet(false, true)) {
+            // Once per start, not per reconnect (reconnects go through connect() only).
+            String warning = plaintextConsoleUrlWarning(properties.getConsoleUrl());
+            if (warning != null) {
+                log.warn(warning);
+            }
             connect();
         }
+    }
+
+    /**
+     * A warning when console-url is plaintext (http / ws) to a host other than loopback, else {@code null}. Plaintext stays
+     * allowed (internal networks, a TLS-terminating proxy in front of the node). The message carries only scheme, host and port -
+     * never user info, path or query. Host names are not resolved: only "localhost" and loopback literals count as loopback.
+     */
+    static String plaintextConsoleUrlWarning(String consoleUrl) {
+        if (consoleUrl == null) {
+            return null;
+        }
+        URI uri;
+        try {
+            uri = URI.create(consoleUrl.trim());
+        } catch (IllegalArgumentException e) {
+            return null; // buildConnectUri reports an invalid URL
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        String host = uri.getHost();
+        if (!scheme.equals("http") && !scheme.equals("ws") || host == null || isLoopbackHost(host)) {
+            return null;
+        }
+        return "inframesh.node.console-url uses plaintext " + scheme + " to " + host + (uri.getPort() == -1 ? "" : ":" + uri.getPort())
+                + " - the node credential, prompts and responses are not encrypted. Use https / wss, or keep this to a trusted network.";
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        if (h.startsWith("[") && h.endsWith("]")) {
+            h = h.substring(1, h.length() - 1);
+        }
+        return h.equals("localhost") || h.endsWith(".localhost") || h.equals("::1") || h.equals("0:0:0:0:0:0:0:1") || h.matches("127(\\.\\d{1,3}){3}");
     }
 
     @Override

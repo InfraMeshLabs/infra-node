@@ -374,6 +374,10 @@ inframesh:
 
 ### TLS for the outbound connection (since `0.1.15`)
 
+A plaintext `console-url` (`http://` / `ws://`) still works, but if its host is not loopback (`localhost`, `127.x.x.x`, `::1`)
+the node logs one WARN when the connection starts (not on every reconnect) - the credential and the prompts would cross the
+network unencrypted. The message names only the scheme, host and port. Host names are not resolved.
+
 By default the connection uses the JVM's TLS settings (its default trust store), as before. To trust a private CA for
 Console - or the reverse proxy in front of it - or to present a client certificate to a proxy that requires mutual TLS, name a
 [Spring Boot SSL bundle](https://docs.spring.io/spring-boot/reference/features/ssl.html) in `inframesh.node.outbound.ssl-bundle`.
@@ -1102,6 +1106,8 @@ ships as `0.1.15`. Changes:
 - **TLS for the outbound connection** - new optional setting `inframesh.node.outbound.ssl-bundle` (a Spring Boot SSL bundle:
   private CA, client certificate) and one added `WebSocketOutboundNodeConnection` constructor taking an `SSLContext`
   ([TLS](#tls-for-the-outbound-connection-since-0115)).
+- A plaintext `console-url` to a non-loopback host logs one WARN at start ([TLS](#tls-for-the-outbound-connection-since-0115)) -
+  behavior and settings are unchanged.
 - **SDK version in the handshake** - optional diagnostic header `X-Infra-Node-Sdk-Version`; Console only logs it.
 - Wire format, message types, capability names, error codes and `capabilityRevision` (2) are unchanged (`timeoutMillis` is an
   added optional field, `X-Infra-Node-Sdk-Version` an added optional handshake header).
