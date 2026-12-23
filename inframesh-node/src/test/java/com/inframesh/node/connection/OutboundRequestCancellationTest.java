@@ -390,7 +390,7 @@ class OutboundRequestCancellationTest {
     // ------------------------------------------------------------------ connection loss / reconnect
 
     @Test
-    void connectionLoss_cancelsRunningRequest_finalMessageNeverReachesNewConnection() throws Exception {
+    void connectionLoss_cancelsRunningRequest_onlyItsEndIsReportedOverTheNewConnection() throws Exception {
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch sawInterrupt = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -418,11 +418,16 @@ class OutboundRequestCancellationTest {
         // Still running: still tracked and counted.
         assertThat(counter.get()).isEqualTo(1);
         assertThat(connection.activeRequestEntries()).isEqualTo(1);
+        assertNoFinalWithin("req-A", 300); // a cancel that was only requested is not an end
 
         release.countDown();
         awaitValue(counter::get, 0);
         awaitValue(connection::activeRequestEntries, 0);
-        assertNoFinalWithin("req-A", 500); // neither RESPONSE nor ERROR(CANCELLED) over the new connection
+        JsonNode end = awaitFinal("req-A"); // the RESPONSE ("late") is never sent, only that the request has ended
+        assertThat(end.get("type").asString()).isEqualTo("ERROR");
+        assertThat(end.at("/payload/code").asString()).isEqualTo(NodeError.CANCELLED);
+        assertThat(end.toString()).doesNotContain("late");
+        assertNoFinalWithin("req-A", 300);
     }
 
     @Test

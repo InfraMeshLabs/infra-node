@@ -1,6 +1,6 @@
 # InfraMesh Node Wire Protocol
 
-**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14; 2026-12-16: one optional diagnostic handshake header added within the [compatibility rules](#8-compatibility-rules) - §4.2). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
+**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14; 2026-12-16: one optional diagnostic handshake header added within the [compatibility rules](#8-compatibility-rules) - §4.2; 2026-12-23: one approved exception to the rule that a request is only answered on its own connection - reporting that it has ended, [§4.5.1](#451-reporting-ended-requests-after-a-reconnect)). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
 
 Each rule carries one of these labels:
 
@@ -194,7 +194,27 @@ Heartbeat and cancel:
 - **Non-streaming**: Console sends `REQUEST`; the Node answers with exactly one `RESPONSE` or `ERROR` carrying the same `requestId`. The Console waits at most `request-timeout` (default 60 s) or the request deadline; on expiry it answers its client (`WORKER_REQUEST_TIMEOUT` or a deadline error), sends `CANCEL` once, and ignores a late reply.
 - **Streaming (Workers)**: Console sends `STREAM_REQUEST`; the Node sends `STREAM_CHUNK` messages with `sequence` 0, 1, 2, … and ends with exactly one `STREAM_COMPLETE` (with `chunkCount` equal to the number of chunks) or `STREAM_ERROR`. The Console rejects the stream (error + `CANCEL`) if a `sequence` is skipped, repeated or out of order, or `chunkCount` does not match. The idle limit is as in DIRECT (§3.4).
 - A Node SHOULD ignore a duplicate `REQUEST` / `STREAM_REQUEST` for a `requestId` that is already running (the Java SDK logs and ignores it).
-- Replies for an unknown or already-finished `requestId` are ignored by the Console. **[CURRENT - Console 0.4.0]** So are replies (`RESPONSE`, `ERROR`, `STREAM_CHUNK`, `STREAM_COMPLETE`, `STREAM_ERROR`) that do not arrive on the connection the request was sent on - another node, or another (older / newer) connection of the same node: a request is only ended by its own connection, and it keeps waiting for that reply. A reconnect does not take over the requests of the previous connection (they already failed when it closed).
+- Replies for an unknown or already-finished `requestId` are ignored by the Console. **[CURRENT - Console 0.4.0]** So are replies (`RESPONSE`, `ERROR`, `STREAM_CHUNK`, `STREAM_COMPLETE`, `STREAM_ERROR`) that do not arrive on the connection the request was sent on - another node, or another (older / newer) connection of the same node: a request is only ended by its own connection, and it keeps waiting for that reply. A reconnect does not take over the requests of the previous connection (they already failed when it closed). The one exception, which delivers no result, is §4.5.1.
+
+#### 4.5.1 Reporting ended requests after a reconnect
+
+**[0.1.15 - unpublished / Console 0.4.0]** The Console holds one capacity slot per Worker request. When the connection is lost - above all when the Console process that sent the request is killed - only the Worker knows when that request is over. After it has reconnected, a Worker MAY tell the current Console so:
+
+```json
+{"messageId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","type":"ERROR","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-23T04:00:00.123Z","requestId":"22222222-2222-4222-8222-222222222222","payload":{"code":"CANCELLED","message":"Request ended after its connection was lost"}}
+```
+
+No message type, field or error code is new. The rules:
+
+- **Meaning**: an `ERROR` with code `CANCELLED` for a `requestId` that arrived on an **earlier** connection of this Node says only "this request no longer runs here". It is not the request's outcome: it is sent for a request that finished normally too, and the original `RESPONSE`, `ERROR` or stream messages MUST NOT be sent on the new connection. The Console never turns it into an answer for a client.
+- **When**: only once the work is really over - the handler call has returned or never started, or the stream's subscription was cancelled - never merely because the connection was lost or a stop was asked for. It is about the handler, not proof that an external runtime stopped computing.
+- **Scope**: Worker requests (`REQUEST`, `STREAM_REQUEST`) only. A Router's requests hold no slot and are not reported.
+- **Console**: releases exactly the slot of that `requestId` on the Worker authenticated by this connection, if it still exists. An unknown, expired, already released or repeated `requestId`, or one that belongs to another Worker, changes nothing. A report on a connection that is no longer the Node's current one, or to a Console that is not the active instance, is ignored.
+- **Repeating is allowed**: there is no acknowledgement. Sending a report does not prove that the slot was released, so the Java SDK keeps what it reported and reports it again after the next reconnect, until it expires.
+- **`requestId`**: Console 0.4.0 uses the id of the capacity slot as the `requestId` of a Worker request - a new UUID per request, as before. A Node MUST still treat it as opaque.
+- **Fallback**: if nothing is reported (a Java SDK up to `0.1.14`, a restarted Worker process, an entry dropped by the limits below), the slot returns when the Console's own lease or grace period ends (default 5 minutes). Consoles before 0.4.0 log and ignore the report; the connection stays open.
+
+The Java SDK keeps, in memory and per connection object, the `requestId`, the end time and the connection its final message was sent on - no prompt, result, error text or credential - for at most 1,024 requests and 10 minutes, dropping the oldest first. An entry whose final message was sent on the live connection is forgotten once a WebSocket Pong shows that the Console has read past it: the Ping of §4.6 carries an 8-byte timestamp, which any WebSocket server echoes.
 
 ### 4.6 Liveness and health
 
@@ -231,7 +251,7 @@ The Java SDK also sends WebSocket pings and reconnects if it receives nothing at
 | `4003` | Console | Credential expired |
 | `4004` | Console | This Console is not (or no longer) the active instance - reconnect, a load balancer may route to the active one |
 
-When a connection closes, every request still waiting on it fails on the Console (`WORKER_CONNECTION_FAILED`); streams are not retried. The Console keeps the Worker's capacity for a non-streaming request whose reply never arrived until the Worker reports the end (a late `RESPONSE` / `ERROR`) or a grace period expires (Console-internal policy, default 300 s).
+When a connection closes, every request still waiting on it fails on the Console (`WORKER_CONNECTION_FAILED`); streams are not retried. The Console keeps the Worker's capacity for a non-streaming request whose reply never arrived until the Worker reports the end (a late `RESPONSE` / `ERROR`, or the report of §4.5.1 after a reconnect) or a grace period expires (Console-internal policy, default 300 s).
 
 **[CURRENT, up to 0.1.14]** The Java SDK reconnects after any close, with random backoff between 1 s and min(1 s × 2ⁿ, 30 s), resetting after a successful connect. It does not distinguish close codes (it also retries after `401` / `4002` / `4003`).
 

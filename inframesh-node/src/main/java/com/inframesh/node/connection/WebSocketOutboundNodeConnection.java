@@ -121,6 +121,8 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     private final OutboundStreamRegistry<?, ?> streams;
     // null unless a NodeRequestHandler is configured (REQUESTs are then rejected with an ERROR).
     private final OutboundRequestRegistry requests;
+    // Ended inference requests Console may not know about - reported after a reconnect.
+    private final EndedRequests endedRequests = new EndedRequests();
 
     private final AtomicReference<NodeConnectionState> state =
             new AtomicReference<>(NodeConnectionState.DISCONNECTED);
@@ -453,7 +455,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         // Their chunks have nowhere to go: Console already failed these streams with the connection.
         cancelStreams("outbound connection lost");
         // Same for REQUESTs that arrived on the lost connection; a handler already running stays tracked
-        // until it returns, and its final message is dropped (sendIfSameConnection).
+        // until it returns; its final message is dropped (sendIfSameConnection) and only its end is reported (requestEnded).
         WebSocket lost = source != null ? source : current;
         if (lost != null) {
             cancelRequests(lost, "outbound connection lost");
@@ -593,7 +595,8 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         if (current != null) {
             try {
                 // A Ping still outstanding (IllegalStateException) or a closed output just skips this round.
-                current.sendPing(ByteBuffer.allocate(0)).exceptionally(error -> null);
+                // The Pong returns the payload: Console has then read everything sent before this time (onPong).
+                current.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(0, System.nanoTime())).exceptionally(error -> null);
             } catch (RuntimeException e) {
                 log.debug("Ping not sent: {}", e.toString());
             }
@@ -711,6 +714,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
             startHeartbeat();
             startHealthReporting();
             webSocket.request(1);
+            reportEndedRequests(webSocket);
         }
 
         @Override
@@ -730,6 +734,9 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         @Override
         public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
             lastInboundNanos = System.nanoTime();
+            if (message.remaining() == Long.BYTES) {
+                endedRequests.delivered(webSocket, message.getLong());
+            }
             webSocket.request(1);
             return null;
         }
@@ -840,12 +847,67 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     // If the connection was replaced (disconnect -> reconnect) while a REQUEST was being served,
     // the stale RESPONSE/ERROR is dropped rather than sent over the new connection - Console has
     // already failed that request with the old connection, and it must not be mistaken for a
-    // response on the new one.
+    // response on the new one. That an inference request has ended is still reported (requestEnded).
     void sendIfSameConnection(WebSocket originatingWebSocket, NodeEnvelope<?> envelope) {
         if (this.webSocket == originatingWebSocket) {
             send(envelope);
         } else {
             log.info("Dropping response for stale (replaced) connection, requestId={}", envelope.requestId());
         }
+    }
+
+    /** Sends an inference request's final message, if its connection is still the current one, and records its end. */
+    void sendFinal(WebSocket originatingWebSocket, NodeEnvelope<?> finalMessage) {
+        sendIfSameConnection(originatingWebSocket, finalMessage);
+        requestEnded(originatingWebSocket, finalMessage.requestId());
+    }
+
+    /**
+     * An inference request from {@code originatingWebSocket} is over: its handler call has returned, never started, or its
+     * stream was cancelled - not merely asked to stop. If that connection is already gone, the end is reported on the
+     * current one now, or on the next one.
+     */
+    void requestEnded(WebSocket originatingWebSocket, String requestId) {
+        if (requestId == null) {
+            return;
+        }
+        // Recorded after the send, so a Pong only confirms it if the Ping went out later. Recorded before the check below, so
+        // a reconnect in between either finds it (onOpen) or is seen here.
+        endedRequests.add(requestId, originatingWebSocket, System.nanoTime());
+        WebSocket current = this.webSocket;
+        if (current != null && current != originatingWebSocket) {
+            reportEnded(current, List.of(requestId));
+        }
+    }
+
+    // Off the listener thread, one message at a time through the same send path as everything else: requests, heartbeats and
+    // HEALTH go out in between.
+    private void reportEndedRequests(WebSocket current) {
+        List<String> requestIds = endedRequests.toReport(current, System.nanoTime());
+        if (requestIds.isEmpty()) {
+            return;
+        }
+        log.info("Reporting {} request(s) of earlier connections as ended", requestIds.size());
+        try {
+            messageExecutor.execute(() -> reportEnded(current, requestIds));
+        } catch (RejectedExecutionException e) {
+            log.debug("Not reporting ended requests, shutting down");
+        }
+    }
+
+    // ERROR(CANCELLED) here only says "this request no longer runs" - the outcome is not sent (Console has already failed it).
+    private void reportEnded(WebSocket current, List<String> requestIds) {
+        for (String requestId : requestIds) {
+            if (this.webSocket != current) {
+                return; // lost again - the next connection reports them
+            }
+            send(newEnvelope(NodeMessageType.ERROR, requestId,
+                    new NodeError(NodeError.CANCELLED, "Request ended after its connection was lost")));
+        }
+    }
+
+    /** Package-private test seam: ended requests still remembered. */
+    int endedRequestEntries() {
+        return endedRequests.size();
     }
 }

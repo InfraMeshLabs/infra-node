@@ -61,6 +61,8 @@ final class OutboundRequestRegistry {
     private final ActiveRequestCounter activeRequestCounter;
     private final JsonMapper jsonMapper = JsonMapper.shared();
     private final Map<Key, ActiveRequest> activeRequests = new ConcurrentHashMap<>();
+    // Only inference holds a Worker slot in Console; a Router's decision has nothing to report after a connection loss.
+    private final boolean inference;
 
     OutboundRequestRegistry(WebSocketOutboundNodeConnection connection,
                             NodeRequestHandler<?, ?> handler,
@@ -72,6 +74,7 @@ final class OutboundRequestRegistry {
         this.executor = executor;
         this.timers = timers;
         this.activeRequestCounter = activeRequestCounter;
+        this.inference = WorkerRequest.class.isAssignableFrom(handler.requestType());
     }
 
     /**
@@ -255,10 +258,15 @@ final class OutboundRequestRegistry {
         }
 
         // The one place a request leaves the registry; its final message is sent at most once, after
-        // that, and only over the connection it arrived on. A failed send leaves nothing behind.
+        // that, and only over the connection it arrived on. Once that connection is lost only the fact that an inference
+        // request has ended is reported on the next one (EndedRequests), never this message.
         void finish(NodeEnvelope<?> finalMessage) {
             activeRequests.remove(key, this);
-            connection.sendIfSameConnection(key.webSocket, finalMessage);
+            if (inference) {
+                connection.sendFinal(key.webSocket, finalMessage);
+            } else {
+                connection.sendIfSameConnection(key.webSocket, finalMessage);
+            }
         }
     }
 

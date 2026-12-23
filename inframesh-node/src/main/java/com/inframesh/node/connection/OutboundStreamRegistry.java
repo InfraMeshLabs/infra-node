@@ -4,6 +4,7 @@ import com.inframesh.node.dto.connection.NodeEnvelope;
 import com.inframesh.node.dto.connection.NodeError;
 import com.inframesh.node.dto.connection.NodeStreamChunk;
 import com.inframesh.node.dto.connection.NodeStreamComplete;
+import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeMessageType;
 import com.inframesh.node.monitor.ActiveRequestCounter;
 import org.reactivestreams.Publisher;
@@ -48,6 +49,8 @@ final class OutboundStreamRegistry<Q, T> {
     private final ActiveRequestCounter activeRequestCounter;
     private final JsonMapper jsonMapper = JsonMapper.shared();
     private final Map<String, ActiveStream> activeStreams = new ConcurrentHashMap<>();
+    // As in OutboundRequestRegistry: only inference holds a Worker slot in Console.
+    private final boolean inference;
 
     private OutboundStreamRegistry(WebSocketOutboundNodeConnection connection,
                                    NodeStreamRequestHandler<Q, T> handler,
@@ -57,6 +60,7 @@ final class OutboundStreamRegistry<Q, T> {
         this.handler = handler;
         this.executor = executor;
         this.activeRequestCounter = activeRequestCounter;
+        this.inference = WorkerRequest.class.isAssignableFrom(handler.requestType());
     }
 
     static <Q, T> OutboundStreamRegistry<Q, T> create(WebSocketOutboundNodeConnection connection,
@@ -128,7 +132,8 @@ final class OutboundStreamRegistry<Q, T> {
 
         void run(Q request) {
             if (terminated.get()) {
-                return; // cancelled before the handler even started
+                ended(); // cancelled before the handler even started
+                return;
             }
 
             Publisher<T> publisher;
@@ -147,6 +152,7 @@ final class OutboundStreamRegistry<Q, T> {
             // cancel() may have run before the subscription existed; honor it now.
             if (terminated.get()) {
                 s.cancel();
+                ended();
             } else {
                 s.request(Long.MAX_VALUE);
             }
@@ -163,10 +169,12 @@ final class OutboundStreamRegistry<Q, T> {
         @Override
         public void onError(Throwable error) {
             if (!terminate()) {
+                ended(); // e.g. the handler threw after the stream was cancelled
                 return;
             }
             log.warn("Outbound stream failed, requestId={}", requestId, error);
             send(NodeMessageType.STREAM_ERROR, NodeErrorCarrier.toNodeError(error));
+            ended();
         }
 
         @Override
@@ -175,6 +183,7 @@ final class OutboundStreamRegistry<Q, T> {
                 return;
             }
             send(NodeMessageType.STREAM_COMPLETE, new NodeStreamComplete(sequence.get()));
+            ended();
         }
 
         void cancel(String reason) {
@@ -184,7 +193,8 @@ final class OutboundStreamRegistry<Q, T> {
             Subscription s = subscription.get();
             if (s != null) {
                 s.cancel();
-            }
+                ended();
+            } // else the handler call has not returned a stream yet (or never ran): run() / onSubscribe() records the end
             log.info("Cancelled outbound stream, requestId={}, reason={}", requestId, reason);
         }
 
@@ -196,6 +206,14 @@ final class OutboundStreamRegistry<Q, T> {
             activeStreams.remove(requestId, this);
             activeRequestCounter.decrement();
             return true;
+        }
+
+        // The end Console may have to be told about after a reconnect. Not part of terminate(): a stream cancelled while its
+        // handler call is still running has not ended.
+        private void ended() {
+            if (inference) {
+                connection.requestEnded(webSocket, requestId);
+            }
         }
 
         private void send(NodeMessageType type, Object payload) {
