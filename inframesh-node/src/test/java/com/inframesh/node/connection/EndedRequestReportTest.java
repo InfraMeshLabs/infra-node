@@ -11,6 +11,8 @@ import com.inframesh.node.enums.NodeRequestOutcome;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import reactor.core.publisher.Flux;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -192,6 +194,42 @@ class EndedRequestReportTest {
         }
         assertThat(answered).isTrue();
         assertThat(ended).isEqualTo(expected);
+    }
+
+    /** 256 per message at the border, never more than the 1,024 this node remembers, and only acknowledged ids are forgotten. */
+    @ParameterizedTest
+    @CsvSource({"256,1", "257,2", "1024,4", "1500,4"})
+    void reportsOfManyEnds_areSplit_andAPartialAcknowledgementLeavesTheRest(int requests, int messages) throws Exception {
+        connect(NodeRequestHandler.of(WorkerRequest.class, request -> "done"), null, Duration.ofSeconds(30));
+        for (int i = 0; i < requests; i++) {
+            request(NodeMessageType.REQUEST, "r" + i);
+        }
+        for (int i = 0; i < requests; i++) {
+            assertThat(nextFinal()).isNotNull();
+        }
+        int remembered = Math.min(requests, EndedRequests.MAX_ENTRIES);
+        awaitTrue(() -> connection.endedRequestEntries() == remembered);
+
+        reconnect();
+        List<String> reported = reportedIds(messages);
+        assertThat(reported).hasSize(remembered).doesNotHaveDuplicates();
+
+        acknowledge(reported.get(0));
+        acknowledge(reported.get(0), "unknown");     // again, and one this node never had
+        awaitTrue(() -> connection.endedRequestEntries() == remembered - 1);
+        reconnect();
+        assertThat(reportedIds((remembered - 1 + 255) / 256)).hasSize(remembered - 1).doesNotContain(reported.get(0));
+    }
+
+    private List<String> reportedIds(int messages) throws Exception {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < messages; i++) {
+            JsonNode requests = nextFinal().at("/payload/requests");
+            assertThat(requests.size()).isBetween(1, NodeRequestsEnded.MAX_REQUESTS);
+            requests.forEach(end -> ids.add(end.get("requestId").asString()));
+        }
+        assertThat(server.awaitTextFrame(0)).isNull();
+        return ids;
     }
 
     // ------------------------------------------------------------------ what is remembered

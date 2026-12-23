@@ -722,6 +722,11 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
             log.info("Connected to InfraMesh Console, nodeId={}", properties.getNodeId());
             startHeartbeat();
             startHealthReporting();
+            if (shuttingDown.get()) {
+                // disconnect() ran between the check above and here and found no connection to close
+                disconnect();
+                return;
+            }
             webSocket.request(1);
             reportEndedRequests(webSocket);
         }

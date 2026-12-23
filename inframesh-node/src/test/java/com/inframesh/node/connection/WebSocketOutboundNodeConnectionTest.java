@@ -113,6 +113,43 @@ class WebSocketOutboundNodeConnectionTest {
         }
     }
 
+    /** Whatever stage goes silent (WebSocket upgrade, TLS handshake), the abandoned socket is closed - attempts do not pile up. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"ws", "wss"})
+    void abandonedHandshakes_closeTheirSockets_oneAttemptAtATime(String scheme) throws Exception {
+        try (java.net.ServerSocket silent = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))) {
+            silent.setSoTimeout(5_000);
+            Options options = options(scheme + "://127.0.0.1:" + silent.getLocalPort()).reconnect(Duration.ofMillis(20), Duration.ofMillis(20));
+            options.responseTimeout = Duration.ofMillis(200);
+            connection = newConnection(options);
+            connection.connect();
+            for (int attempt = 0; attempt < 8; attempt++) {
+                try (java.net.Socket socket = silent.accept()) {
+                    socket.setSoTimeout(3_000);
+                    socket.getInputStream().transferTo(java.io.OutputStream.nullOutputStream()); // returns at end of stream; a socket left open would time out
+                }
+            }
+        }
+    }
+
+    @Test
+    void answerAfterTheHandshakeWasGivenUp_neverBecomesASecondConnection() throws Exception {
+        server = new FakeConsoleServer();
+        server.holdHandshakes();
+        Options options = options(server.baseUrl()).heartbeat(Duration.ofMillis(100)).reconnect(Duration.ofMillis(100), Duration.ofMillis(100));
+        options.responseTimeout = Duration.ofMillis(400);
+        connection = newConnection(options);
+        connection.connect();
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        assertThat(server.awaitHandshakeHeaders(5)).as("the first one was given up").isNotNull();
+        server.releaseHandshakes();  // answers both, the abandoned one first
+
+        awaitState(NodeConnectionState.CONNECTED);
+        Thread.sleep(1_000);
+        assertThat(connection.currentState()).isEqualTo(NodeConnectionState.CONNECTED);
+        assertThat(server.awaitHandshakeHeaders(0)).as("no further attempt").isNull();
+    }
+
     @Test
     void credential_neverAppearsInLogsOrFrames() throws Exception {
         String credential = "super-secret-credential-" + UUID.randomUUID();
