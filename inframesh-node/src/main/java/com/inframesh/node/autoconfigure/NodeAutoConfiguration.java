@@ -15,6 +15,10 @@ import com.inframesh.node.router.DirectRouteCallFilter;
 import com.inframesh.node.router.DirectRouteCancelController;
 import com.inframesh.node.router.DirectRouteRegistry;
 import com.inframesh.node.service.NodeHealthService;
+import com.inframesh.node.worker.DirectCallRegistry;
+import com.inframesh.node.worker.DirectCallServletFilter;
+import com.inframesh.node.worker.DirectCallStatusController;
+import com.inframesh.node.worker.DirectCallWebFilter;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
@@ -129,7 +133,56 @@ public class NodeAutoConfiguration {
 
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return NodePropertiesBinder.bind(context.getEnvironment(), false).capabilities().contains(NodeCapability.DIRECT_ROUTE_CANCEL);
+            return declared(context, NodeCapability.DIRECT_ROUTE_CANCEL);
         }
+    }
+
+    // Status of DIRECT inference calls (DIRECT_WORKER_CALL_STATUS) - only in a node that declares it.
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnWebApplication
+    @Conditional(DirectCallStatusDeclared.class)
+    static class DirectCallStatusConfiguration {
+
+        @Bean
+        public DirectCallRegistry directCallRegistry() {
+            return new DirectCallRegistry();
+        }
+
+        @Bean
+        public DirectCallStatusController directCallStatusController(DirectCallRegistry directCallRegistry) {
+            return new DirectCallStatusController(directCallRegistry);
+        }
+
+        @Configuration(proxyBeanMethods = false)
+        @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+        static class ServletTracking {
+
+            @Bean
+            public DirectCallServletFilter directCallServletFilter(DirectCallRegistry directCallRegistry) {
+                return new DirectCallServletFilter(directCallRegistry);
+            }
+        }
+
+        @Configuration(proxyBeanMethods = false)
+        @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
+        static class ReactiveTracking {
+
+            @Bean
+            public DirectCallWebFilter directCallWebFilter(DirectCallRegistry directCallRegistry) {
+                return new DirectCallWebFilter(directCallRegistry);
+            }
+        }
+    }
+
+    static class DirectCallStatusDeclared implements Condition {
+
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return declared(context, NodeCapability.DIRECT_WORKER_CALL_STATUS);
+        }
+    }
+
+    private static boolean declared(ConditionContext context, NodeCapability capability) {
+        return NodePropertiesBinder.bind(context.getEnvironment(), false).capabilities().contains(capability);
     }
 }

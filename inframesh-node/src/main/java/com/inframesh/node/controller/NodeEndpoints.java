@@ -44,11 +44,31 @@ public final class NodeEndpoints {
     public static final String INVOKE_V3 = "/api/v3/invoke";
     public static final String STREAM_V3 = "/api/v3/stream";
 
+    /**
+     * Status of one DIRECT inference call (since 0.1.15, Worker only,
+     * {@link com.inframesh.node.enums.NodeCapability#DIRECT_WORKER_CALL_STATUS}); answers {@code DirectCallStatusResponse}.
+     */
+    public static final String CALL_STATUS = "/api/v1/calls/{callId}";
+
+    /** Id of a DIRECT inference call (a UUID, new for every call), see {@link #CALL_STATUS}. */
+    public static final String WORKER_CALL_ID_HEADER = "X-Infra-Worker-Call-Id";
+
+    /**
+     * Secret of that call (32 to 128 URL-safe characters, random for every call): sent with the call, and again to ask for its
+     * status. Only ever a header - never in a URL, a log line or an answer.
+     */
+    public static final String WORKER_CALL_TOKEN_HEADER = "X-Infra-Worker-Call-Token";
+
     private NodeEndpoints() {
     }
 
     /** The canonical form of a {@link #ROUTE_CALL_ID_HEADER} value, or null when it is absent or not a UUID. */
     public static String parseRouteCallId(String header) {
+        return parseCallId(header);
+    }
+
+    /** The canonical form of a {@link #WORKER_CALL_ID_HEADER} / {@link #ROUTE_CALL_ID_HEADER} value, or null when it is absent or not a UUID. */
+    public static String parseCallId(String header) {
         if (header == null || header.length() != 36) {
             return null;
         }

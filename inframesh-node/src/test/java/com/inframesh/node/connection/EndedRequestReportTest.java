@@ -2,10 +2,12 @@ package com.inframesh.node.connection;
 
 import com.inframesh.node.dto.ChatMessage;
 import com.inframesh.node.dto.connection.NodeEnvelope;
-import com.inframesh.node.dto.connection.NodeError;
+import com.inframesh.node.dto.connection.NodeRequestsEnded;
+import com.inframesh.node.dto.connection.NodeRequestsEndedAck;
 import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeConnectionMode;
 import com.inframesh.node.enums.NodeMessageType;
+import com.inframesh.node.enums.NodeRequestOutcome;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * After a connection loss the node reports, on the next connection, which inference requests of the lost one have ended
- * (wire-protocol.md §4.5) - against a real socket ({@link FakeConsoleServer}).
+ * (wire-protocol.md §4.5.1) - against a real socket ({@link FakeConsoleServer}).
  */
 class EndedRequestReportTest {
 
@@ -54,7 +56,7 @@ class EndedRequestReportTest {
     }
 
     @Test
-    void endIsReportedAgainAfterEveryLoss_untilItExpires() throws Exception {
+    void endIsReportedAfterEveryLoss_untilConsoleAcknowledgesIt() throws Exception {
         CountDownLatch started = new CountDownLatch(1);
         connect(blockingUntilInterrupted(started), null, Duration.ofSeconds(30));
         request(NodeMessageType.REQUEST, "req-1");
@@ -62,24 +64,58 @@ class EndedRequestReportTest {
 
         for (int loss = 0; loss < 3; loss++) {
             reconnect();
-            assertThat(awaitEnds(Set.of("req-1"))).as("loss " + loss).containsExactly("req-1");
+            assertThat(awaitEnds(Set.of("req-1"))).as("loss " + loss).containsExactly("req-1 CANCELLED");
         }
-        assertThat(connection.endedRequestEntries()).isEqualTo(1);
+        acknowledge("someone-else", "req-1");
+        awaitTrue(() -> connection.endedRequestEntries() == 0);
+
+        reconnect();
+        assertThat(server.awaitTextFrame(1)).isNull();
     }
 
     @Test
-    void responseSentJustBeforeTheLoss_isReported_unlessConsoleAnsweredAPingSentAfterIt() throws Exception {
-        connect(NodeRequestHandler.of(WorkerRequest.class, request -> "done"), null, Duration.ofMillis(100));
-        request(NodeMessageType.REQUEST, "confirmed");
-        awaitTrue(() -> connection.endedRequestEntries() == 0 && server.pingsReceived() > 1);
-
-        server.freeze(); // reads, but answers no Ping: the node cannot know what Console received
-        request(NodeMessageType.REQUEST, "unconfirmed");
-        awaitTrue(() -> connection.endedRequestEntries() == 1);
+    void finalMessageOfTheLostConnection_isReportedWithItsOutcome_evenIfConsoleReadIt() throws Exception {
+        connect(NodeRequestHandler.of(WorkerRequest.class, request -> {
+            if (request.messages().get(0).content().equals("fail")) {
+                throw new IllegalStateException("handler failed");
+            }
+            return "secret result";
+        }), null, Duration.ofMillis(100));
+        request(NodeMessageType.REQUEST, "ok");
+        request(NodeMessageType.REQUEST, "failed", "fail");
+        awaitTrue(() -> connection.endedRequestEntries() == 2 && server.pingsReceived() > 2); // Pongs came back: read is not released
+        assertThat(connection.endedRequestEntries()).isEqualTo(2);
         server.clearTextFrames();
         reconnect();
 
-        assertThat(awaitEnds(Set.of("unconfirmed"))).containsExactly("unconfirmed");
+        assertThat(awaitEnds(Set.of("ok", "failed"))).containsExactlyInAnyOrder("ok COMPLETED", "failed FAILED");
+    }
+
+    @Test
+    void olderConsole_getsNoReport_butTheNextConsoleDoes() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        connect(blockingUntilInterrupted(started), null, Duration.ofSeconds(30));
+        request(NodeMessageType.REQUEST, "req-1");
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        server.olderConsole = true;
+        reconnect();
+        assertThat(server.awaitTextFrame(1)).isNull();
+
+        server.olderConsole = false;
+        reconnect();
+        assertThat(awaitEnds(Set.of("req-1"))).containsExactly("req-1 CANCELLED");
+    }
+
+    @Test
+    void errorThrownByAHandler_isAnEndToo() throws Exception {
+        connect(NodeRequestHandler.of(WorkerRequest.class, request -> {
+            throw new StackOverflowError("test");
+        }), null, Duration.ofSeconds(30));
+        request(NodeMessageType.REQUEST, "req-1");
+        awaitTrue(() -> connection.endedRequestEntries() == 1);
+        reconnect();
+        assertThat(awaitEnds(Set.of("req-1"))).containsExactly("req-1 FAILED");
     }
 
     @Test
@@ -91,7 +127,7 @@ class EndedRequestReportTest {
         assertThat(subscribed.await(5, TimeUnit.SECONDS)).isTrue();
 
         reconnect();
-        assertThat(awaitEnds(Set.of("stream-1"))).containsExactly("stream-1");
+        assertThat(awaitEnds(Set.of("stream-1"))).containsExactly("stream-1 CANCELLED");
     }
 
     @Test
@@ -115,12 +151,12 @@ class EndedRequestReportTest {
         assertThat(connection.endedRequestEntries()).isZero();
 
         release.countDown();
-        assertThat(awaitEnds(Set.of("stream-1"))).containsExactly("stream-1");
+        assertThat(awaitEnds(Set.of("stream-1"))).containsExactly("stream-1 CANCELLED");
     }
 
     @Test
     void manyEnds_areAllReported_andDoNotHoldUpNewRequests() throws Exception {
-        int requests = 200;
+        int requests = 300; // more than one message holds
         CountDownLatch started = new CountDownLatch(requests);
         CountDownLatch lost = new CountDownLatch(1);
         connect(NodeRequestHandler.of(WorkerRequest.class, request -> {
@@ -150,7 +186,8 @@ class EndedRequestReportTest {
                 assertThat(frame.get("requestId").asString()).isEqualTo("new");
                 answered = true;
             } else if (frame != null) {
-                ended.add(frame.get("requestId").asString());
+                assertThat(frame.at("/payload/requests").size()).isLessThanOrEqualTo(NodeRequestsEnded.MAX_REQUESTS);
+                frame.at("/payload/requests").forEach(end -> ended.add(end.get("requestId").asString()));
             }
         }
         assertThat(answered).isTrue();
@@ -164,31 +201,31 @@ class EndedRequestReportTest {
         EndedRequests ended = new EndedRequests();
         WebSocket lost = fakeWebSocket();
         for (int i = 0; i <= EndedRequests.MAX_ENTRIES; i++) {
-            ended.add("r" + i, lost, i);
+            ended.add("r" + i, NodeRequestOutcome.COMPLETED, lost, i);
         }
         assertThat(ended.size()).isEqualTo(EndedRequests.MAX_ENTRIES);
-        List<String> report = ended.toReport(fakeWebSocket(), EndedRequests.MAX_ENTRIES);
-        assertThat(report).doesNotContain("r0").startsWith("r1").endsWith("r" + EndedRequests.MAX_ENTRIES);
+        assertThat(ids(ended, EndedRequests.MAX_ENTRIES)).doesNotContain("r0").startsWith("r1").endsWith("r" + EndedRequests.MAX_ENTRIES);
 
-        assertThat(ended.toReport(fakeWebSocket(), EndedRequests.RETENTION_NANOS + 10)).startsWith("r10");
-        assertThat(ended.toReport(fakeWebSocket(), 2 * EndedRequests.RETENTION_NANOS)).isEmpty();
+        assertThat(ids(ended, EndedRequests.RETENTION_NANOS + 10)).startsWith("r10");
+        assertThat(ids(ended, 2 * EndedRequests.RETENTION_NANOS)).isEmpty();
         assertThat(ended.size()).isZero();
     }
 
     @Test
-    void aPongConfirmsOnlyEndsSentBeforeItsPing_onTheSameConnection() {
+    void newCompletions_doNotPushOutEndsConsoleHasNotConfirmed() {
         EndedRequests ended = new EndedRequests();
-        WebSocket first = fakeWebSocket();
-        WebSocket second = fakeWebSocket();
-        ended.add("before", first, 10);
-        ended.add("after", first, 30);
-        ended.delivered(second, 100);
-        assertThat(ended.size()).isEqualTo(2);
-        ended.delivered(first, 20);
-        assertThat(ended.toReport(second, 40)).containsExactly("after");
-        ended.delivered(first, 100); // a late Pong of the lost connection
-        ended.delivered(second, 100);
-        assertThat(ended.toReport(second, 40)).as("a reported end is kept for the next loss").containsExactly("after");
+        ended.add("unconfirmed", NodeRequestOutcome.CANCELLED, fakeWebSocket(), 0);
+        WebSocket live = fakeWebSocket();
+        assertThat(ended.toReport(live, 1)).hasSize(1);
+        for (int i = 0; i < 2 * EndedRequests.MAX_ENTRIES; i++) {
+            ended.add("live" + i, NodeRequestOutcome.COMPLETED, live, 2);
+        }
+        assertThat(ended.size()).isEqualTo(EndedRequests.MAX_ENTRIES);
+        assertThat(ended.toReport(live, 3)).as("reported requests only").extracting(NodeRequestsEnded.Ended::requestId).containsExactly("unconfirmed");
+    }
+
+    private static List<String> ids(EndedRequests ended, long now) {
+        return ended.toReport(fakeWebSocket(), now).stream().map(NodeRequestsEnded.Ended::requestId).toList();
     }
 
     // ------------------------------------------------------------------ helpers
@@ -231,19 +268,31 @@ class EndedRequestReportTest {
     }
 
     private void request(NodeMessageType type, String requestId) throws Exception {
-        server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(type, nodeId, requestId, new WorkerRequest(List.of(ChatMessage.user("hi")), null))));
+        request(type, requestId, "hi");
     }
 
-    /** Every ERROR(CANCELLED) until all of {@code expected} arrived; any other final message fails the test. */
+    private void request(NodeMessageType type, String requestId, String content) throws Exception {
+        server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(type, nodeId, requestId, new WorkerRequest(List.of(ChatMessage.user(content)), null))));
+    }
+
+    private void acknowledge(String... requestIds) throws Exception {
+        server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(NodeMessageType.REQUEST_ENDED_ACK, nodeId, null, new NodeRequestsEndedAck(List.of(requestIds)))));
+    }
+
+    /** "id outcome" of every reported end until all of {@code expected} arrived; any other message fails the test. */
     private List<String> awaitEnds(Set<String> expected) throws InterruptedException {
         List<String> ends = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!ends.containsAll(expected) && System.nanoTime() < deadline) {
+        while (!seen.containsAll(expected) && System.nanoTime() < deadline) {
             JsonNode frame = nextFinal();
             if (frame != null) {
-                assertThat(frame.get("type").asString()).isEqualTo("ERROR");
-                assertThat(frame.at("/payload/code").asString()).isEqualTo(NodeError.CANCELLED);
-                ends.add(frame.get("requestId").asString());
+                assertThat(frame.get("type").asString()).isEqualTo("REQUEST_ENDED");
+                assertThat(frame.toString()).doesNotContain("secret");
+                for (JsonNode end : frame.at("/payload/requests")) {
+                    seen.add(end.get("requestId").asString());
+                    ends.add(end.get("requestId").asString() + " " + end.get("outcome").asString());
+                }
             }
         }
         return ends;

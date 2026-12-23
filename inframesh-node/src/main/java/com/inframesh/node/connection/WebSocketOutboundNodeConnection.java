@@ -4,9 +4,12 @@ import com.inframesh.node.dto.NodeHealthResponse;
 import com.inframesh.node.dto.connection.NodeEnvelope;
 import com.inframesh.node.dto.connection.NodeError;
 import com.inframesh.node.dto.connection.NodeHeartbeat;
+import com.inframesh.node.dto.connection.NodeRequestsEnded;
+import com.inframesh.node.dto.connection.NodeRequestsEndedAck;
 import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeConnectionState;
 import com.inframesh.node.enums.NodeMessageType;
+import com.inframesh.node.enums.NodeRequestOutcome;
 import com.inframesh.node.monitor.ActiveRequestCounter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -403,9 +406,16 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
             // envelope, a heartbeat payload, a log line or an exception message.
             WebSocket.Builder handshake = httpClient.newWebSocketBuilder()
                     .header(NODE_ID_HEADER, String.valueOf(properties.getNodeId()))
-                    .header(NODE_CREDENTIAL_HEADER, properties.getCredential());
+                    .header(NODE_CREDENTIAL_HEADER, properties.getCredential())
+                    .subprotocols(NodeRequestsEnded.SUBPROTOCOL);
             if (SDK_VERSION != null) {
                 handshake.header(SDK_VERSION_HEADER, SDK_VERSION);
+            }
+            // Without it the JDK waits forever: a Console host that still accepts TCP but answers nothing (suspended VM, dead peer behind
+            // a proxy) would keep this node from ever reaching the next active Console.
+            Duration handshakeTimeout = properties.getOutbound().getResponseTimeout();
+            if (handshakeTimeout != null && !handshakeTimeout.isZero() && !handshakeTimeout.isNegative()) {
+                handshake.connectTimeout(handshakeTimeout);
             }
             handshake.buildAsync(buildConnectUri(), new ConnectionListener())
                     .whenComplete((ws, error) -> {
@@ -595,8 +605,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         if (current != null) {
             try {
                 // A Ping still outstanding (IllegalStateException) or a closed output just skips this round.
-                // The Pong returns the payload: Console has then read everything sent before this time (onPong).
-                current.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(0, System.nanoTime())).exceptionally(error -> null);
+                current.sendPing(ByteBuffer.allocate(0)).exceptionally(error -> null);
             } catch (RuntimeException e) {
                 log.debug("Ping not sent: {}", e.toString());
             }
@@ -734,9 +743,6 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         @Override
         public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
             lastInboundNanos = System.nanoTime();
-            if (message.remaining() == Long.BYTES) {
-                endedRequests.delivered(webSocket, message.getLong());
-            }
             webSocket.request(1);
             return null;
         }
@@ -797,6 +803,9 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
                     // the rest (shutdownNow) - nothing left for this CANCEL to do.
                     log.debug("Ignoring CANCEL during shutdown, requestId={}", envelope.requestId());
                 }
+            }
+            if (envelope.type() == NodeMessageType.REQUEST_ENDED_ACK) {
+                handleEndsAcknowledged(envelope.payload());
             }
             if (envelope.type() == NodeMessageType.ERROR && envelope.requestId() == null) {
                 // An ERROR not tied to a request: the Console rejected something this node sent on its own - today a HEALTH
@@ -859,7 +868,9 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     /** Sends an inference request's final message, if its connection is still the current one, and records its end. */
     void sendFinal(WebSocket originatingWebSocket, NodeEnvelope<?> finalMessage) {
         sendIfSameConnection(originatingWebSocket, finalMessage);
-        requestEnded(originatingWebSocket, finalMessage.requestId());
+        requestEnded(originatingWebSocket, finalMessage.requestId(), finalMessage.type() == NodeMessageType.RESPONSE ? NodeRequestOutcome.COMPLETED
+                : finalMessage.payload() instanceof NodeError error && NodeError.CANCELLED.equals(error.code()) ? NodeRequestOutcome.CANCELLED
+                : NodeRequestOutcome.FAILED);
     }
 
     /**
@@ -867,42 +878,63 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
      * stream was cancelled - not merely asked to stop. If that connection is already gone, the end is reported on the
      * current one now, or on the next one.
      */
-    void requestEnded(WebSocket originatingWebSocket, String requestId) {
+    void requestEnded(WebSocket originatingWebSocket, String requestId, NodeRequestOutcome outcome) {
         if (requestId == null) {
             return;
         }
-        // Recorded after the send, so a Pong only confirms it if the Ping went out later. Recorded before the check below, so
-        // a reconnect in between either finds it (onOpen) or is seen here.
-        endedRequests.add(requestId, originatingWebSocket, System.nanoTime());
+        // Recorded before the check below, so a reconnect in between either finds it (onOpen) or is seen here.
+        endedRequests.add(requestId, outcome, originatingWebSocket, System.nanoTime());
         WebSocket current = this.webSocket;
         if (current != null && current != originatingWebSocket) {
-            reportEnded(current, List.of(requestId));
+            reportEnded(current, List.of(new NodeRequestsEnded.Ended(requestId, outcome)));
         }
     }
 
-    // Off the listener thread, one message at a time through the same send path as everything else: requests, heartbeats and
-    // HEALTH go out in between.
+    // Off the listener thread, through the same send path as everything else.
     private void reportEndedRequests(WebSocket current) {
-        List<String> requestIds = endedRequests.toReport(current, System.nanoTime());
-        if (requestIds.isEmpty()) {
+        List<NodeRequestsEnded.Ended> ended = endedRequests.toReport(current, System.nanoTime());
+        if (ended.isEmpty()) {
             return;
         }
-        log.info("Reporting {} request(s) of earlier connections as ended", requestIds.size());
+        if (!understandsEnds(current)) {
+            log.info("{} request(s) of earlier connections have ended, but this InfraMesh Console does not take reports - their capacity recovers when "
+                    + "Console's lease expires", ended.size());
+            return;
+        }
+        log.info("Reporting {} request(s) of earlier connections as ended", ended.size());
         try {
-            messageExecutor.execute(() -> reportEnded(current, requestIds));
+            messageExecutor.execute(() -> reportEnded(current, ended));
         } catch (RejectedExecutionException e) {
             log.debug("Not reporting ended requests, shutting down");
         }
     }
 
-    // ERROR(CANCELLED) here only says "this request no longer runs" - the outcome is not sent (Console has already failed it).
-    private void reportEnded(WebSocket current, List<String> requestIds) {
-        for (String requestId : requestIds) {
+    private void reportEnded(WebSocket current, List<NodeRequestsEnded.Ended> ended) {
+        if (!understandsEnds(current)) {
+            return; // kept: the next Console may
+        }
+        for (int from = 0; from < ended.size(); from += NodeRequestsEnded.MAX_REQUESTS) {
             if (this.webSocket != current) {
                 return; // lost again - the next connection reports them
             }
-            send(newEnvelope(NodeMessageType.ERROR, requestId,
-                    new NodeError(NodeError.CANCELLED, "Request ended after its connection was lost")));
+            send(newEnvelope(NodeMessageType.REQUEST_ENDED, null,
+                    new NodeRequestsEnded(ended.subList(from, Math.min(from + NodeRequestsEnded.MAX_REQUESTS, ended.size())))));
+        }
+    }
+
+    // An older Console selects no subprotocol, and would log every message of a type it does not know.
+    private static boolean understandsEnds(WebSocket webSocket) {
+        return NodeRequestsEnded.SUBPROTOCOL.equals(webSocket.getSubprotocol());
+    }
+
+    private void handleEndsAcknowledged(JsonNode payload) {
+        try {
+            NodeRequestsEndedAck ack = payload == null ? null : jsonMapper.treeToValue(payload, NodeRequestsEndedAck.class);
+            if (ack != null && ack.requestIds() != null) {
+                endedRequests.acknowledged(ack.requestIds());
+            }
+        } catch (RuntimeException e) {
+            log.debug("Ignoring an unreadable REQUEST_ENDED_ACK", e); // they are reported again after the next reconnect
         }
     }
 

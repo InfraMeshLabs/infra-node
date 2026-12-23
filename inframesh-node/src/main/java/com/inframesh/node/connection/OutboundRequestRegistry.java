@@ -5,6 +5,7 @@ import com.inframesh.node.dto.connection.NodeError;
 import com.inframesh.node.dto.router.RoutingRequest;
 import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeMessageType;
+import com.inframesh.node.enums.NodeRequestOutcome;
 import com.inframesh.node.monitor.ActiveRequestCounter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -186,7 +187,7 @@ final class OutboundRequestRegistry {
 
         // The handler call has returned (or never started): from here on nothing may interrupt this
         // pooled thread. outcome is null only if the handler threw an Error: an uncancelled request then
-        // sends nothing, as before cancellation existed; a cancelled one still sends ERROR(CANCELLED) -
+        // sends nothing, as before cancellation existed (only its end is recorded); a cancelled one still sends ERROR(CANCELLED) -
         // the handler did end - and the Error keeps propagating to the executor either way.
         private void end(NodeEnvelope<?> outcome, boolean counted) {
             ScheduledFuture<?> deadline = deadlineTask;
@@ -211,6 +212,9 @@ final class OutboundRequestRegistry {
                 finish(outcome);
             } else {
                 activeRequests.remove(key, this);
+                if (inference) {
+                    connection.requestEnded(key.webSocket, key.requestId, NodeRequestOutcome.FAILED);
+                }
             }
         }
 

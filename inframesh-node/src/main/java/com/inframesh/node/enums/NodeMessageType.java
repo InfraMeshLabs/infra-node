@@ -47,5 +47,13 @@ public enum NodeMessageType {
      * Connection/protocol-level error, or the failure of a non-streaming
      * REQUEST (then carrying its {@code requestId}); payload {@code NodeError}.
      */
-    ERROR
+    ERROR,
+
+    /**
+     * Node → Console (since 0.1.15). Requests of an earlier connection that no longer run on the node; no {@code requestId},
+     * payload {@code NodeRequestsEnded}. Sent only when Console selected {@code NodeRequestsEnded.SUBPROTOCOL} in the handshake.
+     */
+    REQUEST_ENDED,
+    /** Console → node (since 0.1.15). Console is done with reported ends; payload {@code NodeRequestsEndedAck}. */
+    REQUEST_ENDED_ACK
 }

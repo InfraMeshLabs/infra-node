@@ -423,10 +423,11 @@ class OutboundRequestCancellationTest {
         release.countDown();
         awaitValue(counter::get, 0);
         awaitValue(connection::activeRequestEntries, 0);
-        JsonNode end = awaitFinal("req-A"); // the RESPONSE ("late") is never sent, only that the request has ended
-        assertThat(end.get("type").asString()).isEqualTo("ERROR");
-        assertThat(end.at("/payload/code").asString()).isEqualTo(NodeError.CANCELLED);
-        assertThat(end.toString()).doesNotContain("late");
+        JsonNode end; // the RESPONSE ("late") is never sent, only that the request has ended
+        do {
+            end = JSON.readTree(server.awaitTextFrame(5));
+        } while (!end.get("type").asString().equals("REQUEST_ENDED"));
+        assertThat(end.at("/payload/requests").toString()).isEqualTo("[{\"requestId\":\"req-A\",\"outcome\":\"CANCELLED\"}]");
         assertNoFinalWithin("req-A", 300);
     }
 

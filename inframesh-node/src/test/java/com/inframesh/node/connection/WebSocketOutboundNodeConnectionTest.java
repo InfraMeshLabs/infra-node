@@ -99,6 +99,21 @@ class WebSocketOutboundNodeConnectionTest {
     }
 
     @Test
+    void handshakeThatIsNeverAnswered_isGivenUpAfterResponseTimeout_andRetried() throws Exception {
+        // Accepts TCP and says nothing, like a suspended Console host.
+        try (java.net.ServerSocket silent = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))) {
+            silent.setSoTimeout(5_000);
+            Options options = options("ws://127.0.0.1:" + silent.getLocalPort());
+            options.responseTimeout = Duration.ofMillis(300);
+            connection = newConnection(options);
+            connection.connect();
+            try (java.net.Socket first = silent.accept(); java.net.Socket second = silent.accept()) {
+                assertThat(second).as("a new attempt").isNotEqualTo(first);
+            }
+        }
+    }
+
+    @Test
     void credential_neverAppearsInLogsOrFrames() throws Exception {
         String credential = "super-secret-credential-" + UUID.randomUUID();
         server = new FakeConsoleServer();

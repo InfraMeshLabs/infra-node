@@ -100,7 +100,7 @@ public class NodeConnectionProperties {
          * frozen process, or an Active-Passive Console that lost its role but has not closed yet.
          * Checked on each heartbeat, so detection takes up to {@code responseTimeout + heartbeatInterval}.
          * Default 30s = 3 heartbeats (Console's own heartbeat-timeout default is also 30s). {@code 0} disables
-         * the check (0.1.12 behavior). Since 0.1.13.
+         * the check (0.1.12 behavior). Since 0.1.13. Since 0.1.15 it also bounds the opening handshake.
          */
         private Duration responseTimeout = Duration.ofSeconds(30);
 

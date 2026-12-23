@@ -1,0 +1,75 @@
+package com.inframesh.node.worker;
+
+import com.inframesh.node.dto.worker.DirectCallStatusResponse.Status;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class DirectCallRegistryTest {
+
+    private static final String TOKEN = "t".repeat(43);
+    private final AtomicLong now = new AtomicLong();
+    private final DirectCallRegistry registry = new DirectCallRegistry(now::get, 3);
+
+    @Test
+    void goesFromRunningToFinishedOnce_onlyForItsToken() {
+        DirectCallRegistry.Call call = registry.start("a", TOKEN);
+        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.RUNNING);
+        assertThat(registry.status("a", "x".repeat(43))).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.start("a", TOKEN)).as("same id while running").isNull();
+        call.finished();
+        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.FINISHED);
+        assertThat(registry.status("a", "x".repeat(43))).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.start("a", TOKEN)).as("same id after its end").isNull();
+        assertThat(registry.status("never seen", TOKEN)).isEqualTo(Status.UNKNOWN);
+    }
+
+    @Test
+    void blockingWorkKeepsTheCallRunning_andItsEndIsKnownEvenAfterACancel() {
+        DirectCallRegistry.Call call = registry.start("a", TOKEN);
+        call.observe();
+        assertThat(call.enter()).isTrue();
+        call.cancelled(false);
+        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.RUNNING);
+        call.exit();
+        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.FINISHED);
+        assertThat(call.enter()).as("work must not start any more").isFalse();
+    }
+
+    @Test
+    void cancelWhoseEndNobodySees_isUnknown() {
+        registry.start("a", TOKEN).cancelled(false);
+        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.runningCount()).isZero();
+    }
+
+    @Test
+    void endedCallsAreBoundedByCountAndAge() {
+        for (int i = 0; i <= DirectCallRegistry.MAX_ENDED; i++) {
+            registry.start("c" + i, TOKEN).finished();
+        }
+        assertThat(registry.endedCount()).isEqualTo(DirectCallRegistry.MAX_ENDED);
+        assertThat(registry.status("c0", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("c1", TOKEN)).isEqualTo(Status.FINISHED);
+        now.set(DirectCallRegistry.ENDED_TTL.toNanos() + 1);
+        assertThat(registry.status("c1", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.endedCount()).isZero();
+    }
+
+    @Test
+    void runningCallsAreNeverDropped_aCallPastTheLimitIsServedUntracked() {
+        DirectCallRegistry.Call first = registry.start("1", TOKEN);
+        registry.start("2", TOKEN);
+        registry.start("3", TOKEN);
+        DirectCallRegistry.Call untracked = registry.start("4", TOKEN);
+        assertThat(untracked).isNotNull();
+        assertThat(registry.status("4", TOKEN)).isEqualTo(Status.UNKNOWN);
+        untracked.finished();
+        assertThat(registry.status("4", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("1", TOKEN)).isEqualTo(Status.RUNNING);
+        first.finished();
+        assertThat(registry.status("1", TOKEN)).isEqualTo(Status.FINISHED);
+    }
+}

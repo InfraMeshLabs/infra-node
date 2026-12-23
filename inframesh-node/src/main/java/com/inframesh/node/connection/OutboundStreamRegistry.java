@@ -6,6 +6,7 @@ import com.inframesh.node.dto.connection.NodeStreamChunk;
 import com.inframesh.node.dto.connection.NodeStreamComplete;
 import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeMessageType;
+import com.inframesh.node.enums.NodeRequestOutcome;
 import com.inframesh.node.monitor.ActiveRequestCounter;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
@@ -132,7 +133,7 @@ final class OutboundStreamRegistry<Q, T> {
 
         void run(Q request) {
             if (terminated.get()) {
-                ended(); // cancelled before the handler even started
+                ended(NodeRequestOutcome.CANCELLED); // cancelled before the handler even started
                 return;
             }
 
@@ -152,7 +153,7 @@ final class OutboundStreamRegistry<Q, T> {
             // cancel() may have run before the subscription existed; honor it now.
             if (terminated.get()) {
                 s.cancel();
-                ended();
+                ended(NodeRequestOutcome.CANCELLED);
             } else {
                 s.request(Long.MAX_VALUE);
             }
@@ -169,12 +170,12 @@ final class OutboundStreamRegistry<Q, T> {
         @Override
         public void onError(Throwable error) {
             if (!terminate()) {
-                ended(); // e.g. the handler threw after the stream was cancelled
+                ended(NodeRequestOutcome.CANCELLED); // e.g. the handler threw after the stream was cancelled
                 return;
             }
             log.warn("Outbound stream failed, requestId={}", requestId, error);
             send(NodeMessageType.STREAM_ERROR, NodeErrorCarrier.toNodeError(error));
-            ended();
+            ended(NodeRequestOutcome.FAILED);
         }
 
         @Override
@@ -183,7 +184,7 @@ final class OutboundStreamRegistry<Q, T> {
                 return;
             }
             send(NodeMessageType.STREAM_COMPLETE, new NodeStreamComplete(sequence.get()));
-            ended();
+            ended(NodeRequestOutcome.COMPLETED);
         }
 
         void cancel(String reason) {
@@ -193,7 +194,7 @@ final class OutboundStreamRegistry<Q, T> {
             Subscription s = subscription.get();
             if (s != null) {
                 s.cancel();
-                ended();
+                ended(NodeRequestOutcome.CANCELLED);
             } // else the handler call has not returned a stream yet (or never ran): run() / onSubscribe() records the end
             log.info("Cancelled outbound stream, requestId={}, reason={}", requestId, reason);
         }
@@ -210,9 +211,9 @@ final class OutboundStreamRegistry<Q, T> {
 
         // The end Console may have to be told about after a reconnect. Not part of terminate(): a stream cancelled while its
         // handler call is still running has not ended.
-        private void ended() {
+        private void ended(NodeRequestOutcome outcome) {
             if (inference) {
-                connection.requestEnded(webSocket, requestId);
+                connection.requestEnded(webSocket, requestId, outcome);
             }
         }
 

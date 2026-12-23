@@ -47,6 +47,8 @@ final class FakeConsoleServer implements AutoCloseable {
     private volatile CountDownLatch handshakeGate = new CountDownLatch(0);
     private volatile Socket currentSocket;
     private volatile boolean frozen;
+    /** Selects no WebSocket subprotocol, like a Console before 0.4.0. */
+    volatile boolean olderConsole;
     // AU-09: stops reading the socket at all (frames pile up in the TCP buffers until the sender blocks).
     private volatile boolean stopReading;
     // When set, every handshake is answered with this HTTP status (and Retry-After, if given) instead of 101.
@@ -127,7 +129,8 @@ final class FakeConsoleServer implements AutoCloseable {
             String response = "HTTP/1.1 101 Switching Protocols\r\n"
                     + "Upgrade: websocket\r\n"
                     + "Connection: Upgrade\r\n"
-                    + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+                    + "Sec-WebSocket-Accept: " + accept + "\r\n"
+                    + (olderConsole ? "" : "Sec-WebSocket-Protocol: " + headers.get("Sec-WebSocket-Protocol") + "\r\n") + "\r\n";
             out.write(response.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
