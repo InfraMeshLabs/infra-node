@@ -681,7 +681,7 @@ The SDK then tracks invoke / stream calls (all versions) that carry Console's pe
 `GET /api/v1/calls/{callId}` with `RUNNING`, `FINISHED` or `UNKNOWN`. Without the capability nothing is registered.
 
 - **A call is `FINISHED` when your handler has ended**, so declare the capability only if your handlers end when their work does. A
-  synchronous MVC handler and a WebFlux stream need nothing else. A **WebFlux invoke** that does blocking work must run it through
+  synchronous MVC handler needs nothing else. A **WebFlux invoke** that does blocking work must run it through
   `DirectCalls.blocking(...)` instead of `Mono.fromCallable(...).subscribeOn(boundedElastic())`: cancelling a `Mono` does not stop
   blocking work, and without it a cancelled call is answered `UNKNOWN`.
 
@@ -690,6 +690,12 @@ The SDK then tracks invoke / stream calls (all versions) that carry Console's pe
   Mono<ChatResponse> invoke(@RequestBody WorkerRequest request) {
       return DirectCalls.blocking(() -> service.invoke(request));
   }
+  ```
+- A **WebFlux stream** that is cancelled is answered `UNKNOWN` too: a cancel does not stop a thread the handler started itself or a hot
+  source. If cancelling your stream does end its work - an HTTP client stream that closes its connection, for example - say so:
+
+  ```java
+  return DirectCalls.endsOnCancel(chatClient.stream(request));
   ```
 - `FINISHED` says nothing about an external runtime (Ollama, vLLM) that keeps computing after its client is gone.
 - A call id that runs or has run here is answered `409`. The token is kept only as a SHA-256 hash and never logged.

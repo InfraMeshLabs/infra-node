@@ -131,8 +131,10 @@ The Java SDK tracks calls on Spring MVC and WebFlux once the application lists t
 |---|---|
 | MVC, synchronous | it returns - also when the caller is long gone |
 | MVC, asynchronous (reactive type, `DeferredResult`, `SseEmitter`) | the response completed. Timeout or a failed response: `UNKNOWN` |
-| WebFlux stream | the stream completed, failed or was cancelled (as over OUTBOUND, §4.5.1) |
+| WebFlux stream | the stream completed or failed. Cancelled: `UNKNOWN`, unless the handler declares with `DirectCalls.endsOnCancel(...)` that a cancel ends its work, or runs that work in `DirectCalls.blocking(...)` |
 | WebFlux invoke | the response completed or failed. Cancelled: `UNKNOWN`, unless the blocking work runs in `DirectCalls.blocking(...)` - then when that work has returned |
+
+A cancelled reactive stream is only a request to stop: work that a handler started on a thread of its own, or a hot source, goes on, and the SDK cannot see it. (OUTBOUND differs: there the end of the subscription is reported as the end of the request, §4.5.1.) An id that arrives here only after it was asked about is answered `UNKNOWN` at that moment.
 
 Limits: 8,192 running calls (beyond that a call is served untracked), 1,024 ended calls for 10 minutes, in memory only. Routers hold no slot and are not asked; a `DIRECT_ROUTE_CANCEL` id (§3.5) is unrelated.
 
