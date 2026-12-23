@@ -113,7 +113,7 @@ public final class DirectCallRegistry {
             this.tokenHash = tokenHash;
         }
 
-        /** The handler runs its work through {@link DirectCalls}: its end is seen even after a cancel. */
+        /** The handler describes its work through {@link DirectCalls}: its end is known even after a cancel. */
         void observe() {
             synchronized (DirectCallRegistry.this) {
                 observable = true;
@@ -144,8 +144,8 @@ public final class DirectCallRegistry {
         }
 
         /** The caller is gone and the handling was cancelled, which by itself does not say that the work stopped. */
-        void cancelled(boolean cancelEndsTheWork) {
-            over(cancelEndsTheWork);
+        void cancelled() {
+            over(false);
         }
 
         private void over(boolean known) {

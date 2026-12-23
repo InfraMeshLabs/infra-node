@@ -1,5 +1,6 @@
 package com.inframesh.node.worker;
 
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -7,8 +8,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 
 /**
- * For a WebFlux Worker whose DIRECT invoke handler does blocking work ({@link com.inframesh.node.enums.NodeCapability#DIRECT_WORKER_CALL_STATUS},
- * since 0.1.15).
+ * How a WebFlux Worker's DIRECT handler says when its work is over once its caller is gone
+ * ({@link com.inframesh.node.enums.NodeCapability#DIRECT_WORKER_CALL_STATUS}, since 0.1.15). A cancelled call whose handler uses neither
+ * method is reported as {@code UNKNOWN}, never as {@code FINISHED}.
  */
 public final class DirectCalls {
 
@@ -42,5 +44,21 @@ public final class DirectCalls {
                 }
             });
         }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * {@code source} as it is, declaring that cancelling it ends the work behind it, so a cancelled DIRECT call counts as finished. True
+     * for a non-blocking runtime call that the cancel closes, e.g. a {@code WebClient} response body. Do not use it for blocking work
+     * (that is {@link #blocking}), for work on a thread of its own or for a shared (hot) publisher: those go on after the cancel.
+     * Outside a tracked DIRECT call it does nothing.
+     */
+    public static <T> Flux<T> endsOnCancel(Flux<T> source) {
+        return Flux.deferContextual(context -> {
+            DirectCallRegistry.Call call = context.getOrDefault(CONTEXT_KEY, null);
+            if (call != null) {
+                call.observe();
+            }
+            return source;
+        });
     }
 }

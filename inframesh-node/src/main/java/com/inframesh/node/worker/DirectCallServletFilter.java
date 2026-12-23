@@ -80,12 +80,12 @@ public class DirectCallServletFilter extends OncePerRequestFilter implements Ord
 
         @Override
         public void onTimeout(AsyncEvent event) {
-            call.cancelled(false);
+            call.cancelled();
         }
 
         @Override
         public void onError(AsyncEvent event) {
-            call.cancelled(false);
+            call.cancelled();
         }
 
         @Override

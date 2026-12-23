@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.async.DeferredResult;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -94,10 +96,38 @@ class DirectCallStatusHttpTest {
             }
             return result;
         }
+
+        @PostMapping(value = NodeEndpoints.STREAM, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+        Object stream(@RequestBody String body) {
+            if (body.equals("reactive")) {      // the first event makes the response fail once the caller is gone; the other work goes on
+                return Flux.<String>create(sink -> {
+                    CompletableFuture.runAsync(DirectCallStatusHttpTest::deafWork);
+                    Flux.interval(Duration.ofMillis(20)).subscribe(i -> sink.next("e" + i));
+                });
+            }
+            SseEmitter emitter = new SseEmitter(20_000L);
+            CompletableFuture.runAsync(() -> {
+                started.countDown();
+                try {
+                    while (!release.await(20, TimeUnit.MILLISECONDS)) {
+                        try {
+                            emitter.send("e");
+                        } catch (Exception e) {
+                            // the caller is gone, the work goes on
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return emitter;
+        }
     }
 
     @RestController
     static class ReactiveWorker {
+        static final Flux<Long> HOT = Flux.interval(Duration.ofMillis(20)).share();
+
         @PostMapping(NodeEndpoints.INVOKE)
         Mono<String> invoke(@RequestBody String body) {
             return switch (body) {
@@ -111,7 +141,18 @@ class DirectCallStatusHttpTest {
 
         @PostMapping(value = NodeEndpoints.STREAM, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
         Flux<String> stream(@RequestBody String body) {
-            return Flux.interval(Duration.ofMillis(20)).map(String::valueOf).doOnSubscribe(s -> started.countDown());
+            return switch (body) {
+                // work on its own thread that the cancel does not reach
+                case "own-thread" -> Flux.create(sink -> CompletableFuture.runAsync(() -> {
+                    deafWork();
+                    sink.complete();
+                }));
+                // others may still listen to it: this caller's cancel ends nothing
+                case "hot" -> HOT.map(String::valueOf).doOnSubscribe(s -> started.countDown());
+                // blocking work inside a stream: its end is seen, whatever else the stream says
+                case "blocking" -> DirectCalls.endsOnCancel(DirectCalls.blocking(DirectCallStatusHttpTest::deafWork).flux());
+                default -> DirectCalls.endsOnCancel(Flux.interval(Duration.ofMillis(20)).map(String::valueOf).doOnSubscribe(s -> started.countDown()));
+            };
         }
     }
 
@@ -233,11 +274,34 @@ class DirectCallStatusHttpTest {
     }
 
     @Test
-    void reactiveStream_endsWithItsCancel() throws Exception {
+    void reactiveStream_endsWithItsCancel_whenTheHandlerSaysSo() throws Exception {
         start(WebApplicationType.REACTIVE, "DIRECT_WORKER_CALL_STATUS");
         String id = UUID.randomUUID().toString();
         startThenDisconnect(NodeEndpoints.STREAM, id, "x");
         awaitStatus(id, "FINISHED");
+    }
+
+    @Test
+    void blockingWorkInAStream_isRunningUntilItReallyReturns() throws Exception {
+        start(WebApplicationType.REACTIVE, "DIRECT_WORKER_CALL_STATUS");
+        String id = UUID.randomUUID().toString();
+        startThenDisconnect(NodeEndpoints.STREAM, id, "blocking");
+        assertThat(status(id)).isEqualTo("RUNNING");
+        release.countDown();
+        awaitStatus(id, "FINISHED");
+    }
+
+    /** Work nobody can see the end of is never FINISHED just because its caller is gone. */
+    @ParameterizedTest
+    @CsvSource({"REACTIVE,own-thread", "REACTIVE,hot", "SERVLET,emitter", "SERVLET,reactive"})
+    void streamWhoseWorkGoesOnAfterItsCaller_isNeverFinished(WebApplicationType type, String body) throws Exception {
+        start(type, "DIRECT_WORKER_CALL_STATUS");
+        String id = UUID.randomUUID().toString();
+        startThenDisconnect(NodeEndpoints.STREAM, id, body);
+        for (int i = 0; i < 40; i++) {
+            assertThat(status(id)).isNotEqualTo("FINISHED");
+            Thread.sleep(25);
+        }
     }
 
     @Test
