@@ -269,13 +269,84 @@ class OutboundDeclaredWorkTest {
         assertNothingFor(100);
     }
 
+    /** v2 promises an answer to every cancelled stream (Console holds the slot until it comes) - a node where nobody would give it does not offer it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "other type", "WorkerRequest"})
+    void v2IsOfferedOnlyByANodeThatAnswersCancels(String streamHandler) throws Exception {
+        server.subprotocol = NodeRequestsEnded.SUBPROTOCOL;
+        connection = new WebSocketOutboundNodeConnection(properties(), null, switch (streamHandler) {
+            case "none" -> null;
+            case "other type" -> NodeStreamRequestHandler.of(JsonNode.class, request -> Flux.never());
+            default -> NodeStreamRequestHandler.of(WorkerRequest.class, request -> Flux.never());
+        }, List.of(), null, active);
+        connection.start();
+        String offered = server.awaitHandshakeHeaders(5).entrySet().stream().filter(header -> header.getKey().equalsIgnoreCase("Sec-WebSocket-Protocol"))
+                .findFirst().orElseThrow().getValue();
+        assertThat(offered.split(", ?")).contains(NodeRequestsEnded.SUBPROTOCOL);
+        assertThat(offered.contains(NodeRequestsEnded.SUBPROTOCOL_V2)).isEqualTo(streamHandler.equals("WorkerRequest"));
+    }
+
+    /**
+     * Send path really full: Console stops reading while streams flood it, so the TCP buffers fill and every sender waits behind the one that is
+     * blocked - marks, ends and heartbeats too. The connection is given up after response-timeout, and the next one hears of every end exactly
+     * once: the undeclared streams at once, the declared work when it has returned.
+     */
+    @Test
+    void fullSendPath_losesNoEnd() throws Exception {
+        String chunk = "x".repeat(64 * 1024);
+        responseTimeout = Duration.ofSeconds(1);
+        connect(null, request -> request.messages().get(0).content().equals("declared")
+                ? Flux.just("first").concatWith(WorkerCalls.blocking(this::ignoresTheCancel))
+                : Flux.<String>generate(sink -> sink.next(chunk)).subscribeOn(Schedulers.boundedElastic()));
+        send(NodeMessageType.STREAM_REQUEST, "declared", "declared");
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        server.stopReading();
+        int floods = 8;
+        for (int i = 0; i < floods; i++) {
+            send(NodeMessageType.STREAM_REQUEST, "f" + i);
+        }
+        Thread.sleep(300);                                      // the buffers are full now
+        send(NodeMessageType.CANCEL, "declared");
+        for (int i = 0; i < floods / 2; i++) {
+            send(NodeMessageType.CANCEL, "f" + i);              // answered behind the blocked chunks - or by the next connection
+        }
+        assertThat(server.awaitHandshakeHeaders(10)).as("given up and connected again").isNotNull();
+        server.clearTextFrames();
+        server.resumeReading();
+
+        java.util.List<String> ended = new java.util.ArrayList<>();
+        java.util.function.IntConsumer awaitEnds = count -> {
+            while (ended.size() < count) {
+                try {
+                    String text = server.awaitTextFrame(5);
+                    assertThat(text).as("ends so far: " + ended).isNotNull();
+                    if (!text.contains("REQUEST_ENDED")) {
+                        continue;                               // rest of the flood (fragments) in the old connection's buffers
+                    }
+                    JSON.readTree(text).at("/payload/requests").forEach(end -> ended.add(end.get("requestId").asString()));
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        };
+        awaitEnds.accept(floods);
+        assertThat(ended).doesNotContain("declared").doesNotHaveDuplicates();
+        awaitTrue(() -> active.get() == 1);
+        release.countDown();
+        awaitEnds.accept(floods + 1);
+        assertThat(ended).contains("declared").doesNotHaveDuplicates();
+        awaitTrue(() -> active.get() == 0);
+    }
+
     // ------------------------------------------------------------------ helpers
+
+    private Duration responseTimeout;
 
     private interface Handler<T> {
         T handle(WorkerRequest request);
     }
 
-    private void connect(Handler<String> invoke, Handler<Flux<String>> stream) throws Exception {
+    private NodeConnectionProperties properties() {
         NodeConnectionProperties properties = new NodeConnectionProperties();
         properties.setConnectionMode(NodeConnectionMode.OUTBOUND);
         properties.setConsoleUrl(server.baseUrl());
@@ -284,7 +355,14 @@ class OutboundDeclaredWorkTest {
         properties.getOutbound().setHeartbeatInterval(Duration.ofSeconds(30));
         properties.getOutbound().getReconnect().setInitialDelay(Duration.ofMillis(50));
         properties.getOutbound().getReconnect().setMaxDelay(Duration.ofMillis(100));
-        connection = new WebSocketOutboundNodeConnection(properties,
+        if (responseTimeout != null) {
+            properties.getOutbound().setResponseTimeout(responseTimeout);
+        }
+        return properties;
+    }
+
+    private void connect(Handler<String> invoke, Handler<Flux<String>> stream) throws Exception {
+        connection = new WebSocketOutboundNodeConnection(properties(),
                 invoke == null ? null : NodeRequestHandler.of(WorkerRequest.class, invoke::handle),
                 stream == null ? null : NodeStreamRequestHandler.of(WorkerRequest.class, stream::handle), List.of(), null, active);
         connection.start();
@@ -293,8 +371,12 @@ class OutboundDeclaredWorkTest {
     }
 
     private void send(NodeMessageType type, String requestId) throws Exception {
+        send(type, requestId, "hi");
+    }
+
+    private void send(NodeMessageType type, String requestId, String content) throws Exception {
         server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(type, nodeId, requestId,
-                type == NodeMessageType.CANCEL ? null : new WorkerRequest(List.of(ChatMessage.user("hi")), null))));
+                type == NodeMessageType.CANCEL ? null : new WorkerRequest(List.of(ChatMessage.user(content)), null))));
     }
 
     /** "TYPE requestId [outcome | code]" of the next message. */

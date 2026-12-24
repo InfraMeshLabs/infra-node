@@ -132,7 +132,7 @@ final class FakeConsoleServer implements AutoCloseable {
                     + "Upgrade: websocket\r\n"
                     + "Connection: Upgrade\r\n"
                     + "Sec-WebSocket-Accept: " + accept + "\r\n"
-                    + (olderConsole ? "" : "Sec-WebSocket-Protocol: " + subprotocol + "\r\n") + "\r\n";
+                    + (olderConsole ? "" : "Sec-WebSocket-Protocol: " + selected(headers) + "\r\n") + "\r\n";
             out.write(response.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
@@ -150,6 +150,12 @@ final class FakeConsoleServer implements AutoCloseable {
         } catch (Exception e) {
             // Connection ended (client closed / dropConnection was called); nothing to do.
         }
+    }
+
+    // Like Console: only what the client offers can be selected.
+    private String selected(Map<String, String> headers) {
+        return headers.entrySet().stream().anyMatch(header -> header.getKey().equalsIgnoreCase("Sec-WebSocket-Protocol") && header.getValue().contains(subprotocol))
+                ? subprotocol : com.inframesh.node.dto.connection.NodeRequestsEnded.SUBPROTOCOL;
     }
 
     private String computeAccept(String key) {

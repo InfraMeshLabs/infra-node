@@ -425,8 +425,14 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
             // envelope, a heartbeat payload, a log line or an exception message.
             WebSocket.Builder handshake = httpClient.newWebSocketBuilder()
                     .header(NODE_ID_HEADER, String.valueOf(properties.getNodeId()))
-                    .header(NODE_CREDENTIAL_HEADER, properties.getCredential())
-                    .subprotocols(NodeRequestsEnded.SUBPROTOCOL_V2, NodeRequestsEnded.SUBPROTOCOL);
+                    .header(NODE_CREDENTIAL_HEADER, properties.getCredential());
+            if (streams != null && streams.answersCancels()) {
+                handshake.subprotocols(NodeRequestsEnded.SUBPROTOCOL_V2, NodeRequestsEnded.SUBPROTOCOL);
+            } else {
+                // v2 promises an answer to every cancelled stream, and Console holds the slot until it comes. Nobody here would give it:
+                // streams are left to NodeMessageHandlers, or their handler does not take a WorkerRequest.
+                handshake.subprotocols(NodeRequestsEnded.SUBPROTOCOL);
+            }
             if (SDK_VERSION != null) {
                 handshake.header(SDK_VERSION_HEADER, SDK_VERSION);
             }

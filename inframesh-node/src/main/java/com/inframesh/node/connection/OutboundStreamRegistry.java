@@ -108,6 +108,10 @@ final class OutboundStreamRegistry<Q, T> {
         executor.execute(() -> stream.run(request));
     }
 
+    boolean answersCancels() {
+        return inference;
+    }
+
     /** A CANCEL for an unknown or already finished stream is a no-op. */
     void cancel(String requestId, String reason) {
         ActiveStream stream = requestId == null ? null : activeStreams.get(requestId);
