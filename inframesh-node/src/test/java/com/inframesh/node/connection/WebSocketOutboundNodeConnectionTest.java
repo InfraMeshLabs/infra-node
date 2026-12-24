@@ -168,10 +168,13 @@ class WebSocketOutboundNodeConnectionTest {
             assertThat(heartbeat).isNotNull().doesNotContain(credential);
             connection.disconnect();
 
-            boolean leaked = appender.list.stream()
-                    .anyMatch(event -> event.getFormattedMessage().contains(credential)
-                            || (event.getThrowableProxy() != null
-                            && String.valueOf(event.getThrowableProxy().getMessage()).contains(credential)));
+            boolean leaked;
+            synchronized (appender) {       // doAppend holds it too - other threads still log to the root logger
+                leaked = appender.list.stream()
+                        .anyMatch(event -> event.getFormattedMessage().contains(credential)
+                                || (event.getThrowableProxy() != null
+                                && String.valueOf(event.getThrowableProxy().getMessage()).contains(credential)));
+            }
             assertThat(leaked).isFalse();
         } finally {
             rootLogger.detachAppender(appender);
