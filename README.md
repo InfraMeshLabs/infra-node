@@ -682,29 +682,51 @@ The SDK then tracks invoke / stream calls (all versions) that carry Console's pe
 
 - **A call is `FINISHED` when your handler has ended**, so declare the capability only if your handlers end when their work does. A
   synchronous MVC handler needs nothing else. A **WebFlux invoke** that does blocking work must run it through
-  `DirectCalls.blocking(...)` instead of `Mono.fromCallable(...).subscribeOn(boundedElastic())`: cancelling a `Mono` does not stop
+  `WorkerCalls.blocking(...)` instead of `Mono.fromCallable(...).subscribeOn(boundedElastic())`: cancelling a `Mono` does not stop
   blocking work, and without it a cancelled call is answered `UNKNOWN`.
 
   ```java
   @PostMapping(NodeEndpoints.INVOKE)
   Mono<ChatResponse> invoke(@RequestBody WorkerRequest request) {
-      return DirectCalls.blocking(() -> service.invoke(request));
+      return WorkerCalls.blocking(() -> service.invoke(request));
   }
   ```
 - A **WebFlux stream** that is cancelled is answered `UNKNOWN` too: a cancel does not stop a thread the handler started itself or a hot
   source. If cancelling your stream does end its work - an HTTP client stream that closes its connection, for example - say so:
 
   ```java
-  return DirectCalls.endsOnCancel(chatClient.stream(request));
+  return WorkerCalls.endsOnCancel(chatClient.stream(request));
   ```
 
-  This speaks for the whole call, so any other work the handler starts must end with the cancel too, or run in `DirectCalls.blocking`.
+  This speaks for the whole call, so any other work the handler starts must end with the cancel too, or run in `WorkerCalls.blocking`.
 - `FINISHED` says nothing about an external runtime (Ollama, vLLM) that keeps computing after its client is gone.
 - A call id that runs or has run here is answered `409`. The token is kept only as a SHA-256 hash and never logged.
 - In memory only: at most 8,192 running calls (more are served untracked) and 1,024 ended ones for 10 minutes. After a Worker restart
   every answer is `UNKNOWN`, and the slot returns when its lease ends.
 
 Contract: [wire-protocol.md §3.6](docs/wire-protocol.md#36-status-of-a-direct-call).
+
+### Work that outlives a cancel (since `0.1.15`)
+
+Console counts one capacity slot per request. When the client leaves, a stream's slot is normally free at once - while a handler that
+does not react to the cancel goes on, so more calls can run than the Worker's `concurrency` allows. `WorkerCalls` tells Console when the
+work is really over. One declaration serves both transports:
+
+| | OUTBOUND | DIRECT |
+|---|---|---|
+| Declared (`WorkerCalls.blocking` / `endsOnCancel`) | Console keeps the slot until the declared work has ended | known to the call status above: used after a Console failure only |
+| Not declared, stream | slot free when the client leaves, as before | as before |
+| Not declared, invoke | slot kept until the handler returns, as before | as before |
+
+- The client's answer is never delayed. Only the slot is.
+- Needs Console 0.4.0 (WebSocket subprotocol `inframesh.request-ended.v2`). With an older Console nothing changes for streams.
+- Declare inside the handler call, or in the stream it returns: work that starts after your handler has answered by itself (for example
+  after `.timeout(...)`) is not waited for, and neither is work on a thread the SDK cannot connect to the call.
+- A Worker process that is killed cannot report. The slots of its declared streams then return after Console's grace period (default
+  300 s), as those of an invoke always did. A normal shutdown reports for up to 1 second before it closes the connection.
+- It is about your handler. An external runtime that keeps computing after its connection is closed is not covered.
+
+Contract: [wire-protocol.md §4.5.2](docs/wire-protocol.md#452-streams-that-outlive-a-cancel).
 
 ### Request deadline (since `0.1.15`)
 
@@ -862,7 +884,7 @@ To send an envelope yourself, inject `OutboundNodeConnection` (`connect`, `disco
 | Heartbeat | `NodeEnvelope<NodeHeartbeat>` every `heartbeat-interval` while connected; stopped on disconnect, restarted after reconnect. |
 | Response detection (since `0.1.13`) | Each heartbeat also sends a standard WebSocket Ping (Console's servlet container answers with a Pong; no new InfraMesh message). If no frame at all (Pong, Ping or message) arrives for `response-timeout` (default 30s, `0` disables), the connection is aborted and the normal reconnect runs - same `nodeId` / `credential`, in-flight requests on it are cancelled as on any disconnect. Since `0.1.15` it also bounds the handshake: one that is never answered is given up and retried (up to `0.1.14` it blocked reconnecting for good). Detects a Console that keeps the TCP connection open but no longer runs (paused process, an Active-Passive Console that lost its role). Detection takes up to `response-timeout + heartbeat-interval`. A proxy in between must pass Ping / Pong frames (TCP / HTTP Upgrade proxies do; a proxy that answers Pings itself would hide a stopped Console). A Pong only shows that the Console process answers - not that it can serve requests or holds the active role (Console enforces that itself by rejecting or closing connections). Works with any Console version. |
 | Reconnect | Exponential backoff with jitter: attempt `n` waits a random delay in `[initial-delay, min(initial-delay × 2^max(n,1), max-delay)]` - the first reconnect too (1-2 s with the defaults, since `0.1.15`; up to `0.1.14` it waited exactly `initial-delay`). Same `nodeId`/`credential`; never re-registers. Concurrent close/error/handshake-failure events schedule a single reconnect. A successful connect resets the backoff. Since `0.1.15` the delay depends on Console's signal - see the table below. |
-| Connection identity | A late `RESPONSE` for a `REQUEST` received on a connection that has since been replaced is dropped rather than sent over the new connection. Late events from a replaced connection do not affect the current one. Since `0.1.15` the node reports, after the reconnect, only that such an inference request **has ended** (`REQUEST_ENDED`, no result) and keeps the entry until Console confirms that its capacity slot is settled (`REQUEST_ENDED_ACK`) - for at most 1,024 requests / 10 minutes, in memory without content. Only with a Console that selected the subprotocol in the handshake (0.4.0) ([wire-protocol.md §4.5.1](docs/wire-protocol.md#451-reporting-ended-requests-after-a-reconnect)). |
+| Connection identity | A late `RESPONSE` for a `REQUEST` received on a connection that has since been replaced is dropped rather than sent over the new connection. Late events from a replaced connection do not affect the current one. Since `0.1.15` the node reports, after the reconnect, only that such an inference request **has ended** (`REQUEST_ENDED`, no result) and keeps the entry until Console confirms that its capacity slot is settled (`REQUEST_ENDED_ACK`) - for at most 1,024 requests / 10 minutes, in memory without content. Streams declared with `WorkerCalls` are also reported on the live connection when they end after a cancel. Only with a Console that selected the subprotocol in the handshake (0.4.0) ([wire-protocol.md §4.5.1](docs/wire-protocol.md#451-reporting-ended-requests-after-a-reconnect)). |
 | Shutdown | Forbid reconnects → cancel a pending reconnect → stop heartbeat → close the socket. A handshake that completes after shutdown began is closed immediately instead of reviving the connection. |
 
 #### Reconnect by Console signal (since `0.1.15`)
