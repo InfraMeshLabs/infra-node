@@ -142,7 +142,7 @@ The Java SDK tracks calls on Spring MVC and WebFlux once the application lists t
 
 A cancelled reactive stream is only a request to stop: work that a handler started on a thread of its own, or a hot source, goes on, and the SDK cannot see it. (OUTBOUND differs: there the end of the subscription is the end of a stream, unless the handler declared work that goes on - §4.5.2.) An id that arrives here only after it was asked about is answered `UNKNOWN` at that moment.
 
-Limits: 8,192 running calls (beyond that a call is served untracked), 1,024 ended calls for 10 minutes, in memory only. Routers hold no slot and are not asked; a `DIRECT_ROUTE_CANCEL` id (§3.5) is unrelated.
+Limits: 8,192 running calls (beyond that a call is served untracked), 1,024 ended calls for 10 minutes, plus up to 8,192 ended calls that were asked about or cancelled (ordinary completions do not push those out), in memory only. Routers hold no slot and are not asked; a `DIRECT_ROUTE_CANCEL` id (§3.5) is unrelated.
 
 ## 4. OUTBOUND (WebSocket)
 
@@ -275,8 +275,8 @@ The Java SDK keeps, in memory and per connection object, the `requestId`, the ou
 4. **Every cancelled stream is answered**, marked or not, because a `CANCEL` can cross a mark on the way: with `REQUEST_ENDED` once nothing declared is left - at once for a stream that declared nothing or that had not started - or with a mark first, if the handler call has not returned its stream yet and may still declare something. A stream whose own `STREAM_COMPLETE` / `STREAM_ERROR` crossed the `CANCEL` has ended with that message.
 
 - **Negotiation**: the Node offers `inframesh.request-ended.v2, inframesh.request-ended.v1`; the Console selects one. v2 includes everything of v1. Where v1 or nothing was selected a Node MUST NOT send a mark, and streams behave as before.
-- **Only marked streams are held.** For a stream without a mark the Console waits for the answer of rule 4, at most about 1 second, and then frees the slot, as with every earlier SDK. A mark that arrives within that time keeps the same slot; a later one - a slower network, a Node that was disconnected - comes too late, and the declared work can run beyond its slot. A mark for an unknown stream, or one of another Node, is only a heartbeat. Where v1 or nothing was selected the slot is free when the client leaves.
-- **The client is never kept waiting**: only the slot is held. Without a report it returns after the Console's grace period (default 300 s) - also when the Worker process was killed, so a Node should mark only streams whose end it will know.
+- **The slot is held until the answer.** A missing answer does not mean that the work is over, so the Console keeps the slot of a cancelled stream, marked or not, until rule 4 is satisfied: a mark keeps the same slot, `REQUEST_ENDED` frees it, however late they arrive and also after a reconnect. For a stream that declared nothing this is normally one round trip. A Node that offers v2 therefore MUST answer every cancelled stream; one that cannot offers v1 only. A mark for an unknown stream, or one of another Node, is only a heartbeat. Where v1 or nothing was selected the slot is free when the client leaves.
+- **The client is never kept waiting**: only the slot is held. Without a report it returns after the Console's grace period (default 300 s). That includes every stream, marked or not, of a Worker process that was killed. A Node should mark only streams whose end it will know.
 - **Non-streaming requests need no mark**: their final `RESPONSE` or `ERROR` is the report. After a `CANCEL` it MUST NOT be sent before the work is over (§4.7).
 
 The Java SDK marks a stream when its handler uses `WorkerCalls.blocking(...)` or `WorkerCalls.endsOnCancel(...)`. When it is stopped normally, it cancels what runs and waits up to 1 second to report the ends (`REQUEST_ENDED`, for invokes too, wherever §4.5.1 is enabled) before it closes the connection.

@@ -703,7 +703,8 @@ also carries `"declared": false` when it is certain that this very call was canc
   This speaks for the whole call, so any other work the handler starts must end with the cancel too, or run in `WorkerCalls.blocking`.
 - `FINISHED` says nothing about an external runtime (Ollama, vLLM) that keeps computing after its client is gone.
 - A call id that runs or has run here is answered `409`. The token is kept only as a SHA-256 hash and never logged.
-- In memory only: at most 8,192 running calls (more are served untracked) and 1,024 ended ones for 10 minutes. After a Worker restart
+- In memory only: at most 8,192 running calls (more are served untracked) and 1,024 ended ones for 10 minutes,
+  plus up to 8,192 ended ones that Console asked about or that were cancelled. After a Worker restart
   every answer is `UNKNOWN`, and the slot returns when its lease ends.
 - **A Worker process that is killed** takes its answers with it: the slots of calls that were running return only after the lease
   (5 minutes), declared or not. A normal shutdown lets running calls finish first.
@@ -719,11 +720,11 @@ work is really over. One declaration serves both transports:
 | | OUTBOUND | DIRECT |
 |---|---|---|
 | Declared (`WorkerCalls.blocking` / `endsOnCancel`) | Console keeps the slot until the declared work has ended | Console 0.4.0 asks the call status above and keeps the slot until the declared work has ended (needs the capability) |
-| Not declared, stream | slot free when the client leaves, as before | as before |
+| Not declared, stream | slot free as soon as the SDK has answered the cancel - normally one round trip | as before |
 | Not declared, invoke | slot kept until the handler returns, as before | as before |
 
 - The client's answer is never delayed. Only the slot is.
-- Needs Console 0.4.0 (WebSocket subprotocol `inframesh.request-ended.v2`). With an older Console nothing changes for streams.
+- Needs Console 0.4.0 (WebSocket subprotocol `inframesh.request-ended.v2`, offered when the application registers a stream handler for `WorkerRequest`). With an older Console nothing changes for streams.
 - Works in WebFlux and Spring MVC handlers that return a reactive type, and in OUTBOUND handlers.
 - **Where to declare.** The SDK finds the call through the Reactor `Context` of the subscription (or the thread of the handler call), so the
   declaration has to be part of the pipeline your handler returns, or be made on the handler's thread:
@@ -738,8 +739,8 @@ work is really over. One declaration serves both transports:
   | a hot or shared source (`share()`, `publish()`) wrapped in `endsOnCancel` | **do not**: the cancel ends this subscription, not the source. That is a wrong declaration |
 
   The SDK does not follow threads or external runtimes by itself. What you do not declare is treated as over when the client is gone.
-- A Worker process that is killed cannot report. The slots of its declared streams then return after Console's grace period (default
-  300 s), as those of an invoke always did. A normal shutdown reports for up to 1 second before it closes the connection.
+- A Worker process that is killed, or hangs, cannot report. The slots of the streams it was running - declared or not, because Console
+  cannot know which - then return after Console's grace period (default 300 s), as those of an invoke always did. A normal shutdown reports for up to 1 second before it closes the connection.
 - It is about your handler. An external runtime that keeps computing after its connection is closed is not covered.
 
 Contract: [wire-protocol.md §4.5.2](docs/wire-protocol.md#452-streams-that-outlive-a-cancel).
