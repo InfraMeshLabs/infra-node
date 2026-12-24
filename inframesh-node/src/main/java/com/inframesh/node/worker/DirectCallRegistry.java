@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -21,8 +22,9 @@ import java.util.regex.Pattern;
  *     <li>Keyed by Console's per-call id and guarded by the call's own token: the node keeps only the token's SHA-256, and an id
  *     asked with another token is answered like one it never saw.</li>
  *     <li>A call goes from running to ended once and never back; the same id is refused while either is remembered.</li>
- *     <li>A running call is never dropped to make room: past {@link #MAX_RUNNING} a new call is served untracked. At most
- *     {@link #MAX_ENDED} ended calls are kept, for {@link #ENDED_TTL}, oldest first out.</li>
+ *     <li>A running call is never dropped to make room: past {@link #MAX_RUNNING} a new call is served untracked. Ended
+ *     calls are kept for {@link #ENDED_TTL}, oldest first out: at most {@link #MAX_ENDED}, and apart from those as many as can run of
+ *     the ones Console waits for (it asked, or the call was cancelled) - else a busy Worker forgets them between two questions.</li>
  *     <li>A cancelled call whose handler declared nothing (see the two filters) is remembered as exactly that: its end is unknown, and
  *     Console may be told that it is unknown because nothing was declared - not because of a restart or a limit.</li>
  * </ul>
@@ -40,6 +42,7 @@ public final class DirectCallRegistry {
     // ponytail: one lock for everything - a few short critical sections per call; per-key locking if it ever shows up in a profile.
     private final Map<String, Call> running = new HashMap<>();
     private final LinkedHashMap<String, Ended> ended = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Ended> awaited = new LinkedHashMap<>();
     private final LongSupplier nanoTime;
     private final int maxRunning;
 
@@ -65,7 +68,7 @@ public final class DirectCallRegistry {
     /** Registers a call that is about to run; {@code null}: refused, this id runs or has already run here. */
     synchronized Call start(String callId, String token) {
         dropExpired();
-        if (running.containsKey(callId) || ended.containsKey(callId)) {
+        if (running.containsKey(callId) || ended.containsKey(callId) || awaited.containsKey(callId)) {
             return null;
         }
         Call call = new Call(callId, sha256(token));
@@ -80,21 +83,37 @@ public final class DirectCallRegistry {
         byte[] hash = sha256(token);
         Call call = running.get(callId);
         if (call != null) {
+            if (!MessageDigest.isEqual(call.tokenHash, hash)) {
+                return CANNOT_SAY;
+            }
+            call.awaited = true;
             // A handler that has not declared anything yet still may - that is not "false".
-            return MessageDigest.isEqual(call.tokenHash, hash) ? new DirectCallStatusResponse(Status.RUNNING, call.work.declared() ? true : null) : CANNOT_SAY;
+            return new DirectCallStatusResponse(Status.RUNNING, call.work.declared() ? true : null);
         }
-        Ended end = ended.get(callId);
+        Ended end = ended.getOrDefault(callId, awaited.get(callId));
         if (end == null || !MessageDigest.isEqual(end.tokenHash, hash)) {
             return CANNOT_SAY;
+        }
+        if (ended.remove(callId) != null) {
+            keep(awaited, MAX_RUNNING, callId, end);     // the answer may get lost and be asked for again
         }
         return end.known ? new DirectCallStatusResponse(Status.FINISHED, null) : new DirectCallStatusResponse(Status.UNKNOWN, false);
     }
 
     private void dropExpired() {
         long now = nanoTime.getAsLong();
-        Iterator<Ended> oldest = ended.values().iterator();
-        while (oldest.hasNext() && now - oldest.next().atNanos > ENDED_TTL.toNanos()) {
-            oldest.remove();
+        for (Map<String, Ended> calls : List.of(ended, awaited)) {
+            Iterator<Ended> oldest = calls.values().iterator();
+            while (oldest.hasNext() && now - oldest.next().atNanos > ENDED_TTL.toNanos()) {
+                oldest.remove();
+            }
+        }
+    }
+
+    private static void keep(LinkedHashMap<String, Ended> calls, int max, String callId, Ended end) {
+        calls.put(callId, end);
+        if (calls.size() > max) {
+            calls.remove(calls.keySet().iterator().next());
         }
     }
 
@@ -112,6 +131,7 @@ public final class DirectCallRegistry {
         final TrackedCall work = new TrackedCall(() -> { });
         private final String callId;
         private final byte[] tokenHash;
+        private boolean awaited;        // guarded by the registry
 
         private Call(String callId, byte[] tokenHash) {
             this.callId = callId;
@@ -125,16 +145,17 @@ public final class DirectCallRegistry {
 
         /** The caller is gone and the handling was cancelled, which by itself does not say that the work stopped. */
         void cancelled() {
+            synchronized (DirectCallRegistry.this) {
+                awaited = true;
+            }
             work.over(false, this::ended);
         }
 
         private void ended(boolean known) {
             synchronized (DirectCallRegistry.this) {
                 if (running.remove(callId, this)) {
-                    ended.put(callId, new Ended(tokenHash, nanoTime.getAsLong(), known));
-                    if (ended.size() > MAX_ENDED) {
-                        ended.remove(ended.keySet().iterator().next());
-                    }
+                    keep(awaited ? DirectCallRegistry.this.awaited : ended, awaited ? MAX_RUNNING : MAX_ENDED, callId,
+                            new Ended(tokenHash, nanoTime.getAsLong(), known));
                 }
             }
         }
@@ -147,6 +168,6 @@ public final class DirectCallRegistry {
 
     /** Package-private test seam. */
     synchronized int endedCount() {
-        return ended.size();
+        return ended.size() + awaited.size();
     }
 }

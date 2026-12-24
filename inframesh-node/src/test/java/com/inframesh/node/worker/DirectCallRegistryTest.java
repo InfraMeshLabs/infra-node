@@ -71,7 +71,7 @@ class DirectCallRegistryTest {
                 assertThat(registry.status(id, TOKEN).status()).isEqualTo(Status.FINISHED);
             }
             assertThat(registry.runningCount()).isZero();
-            assertThat(registry.endedCount()).isEqualTo(DirectCallRegistry.MAX_ENDED);
+            assertThat(registry.endedCount()).as("all of them were asked about").isEqualTo(2_000);
         } finally {
             threads.shutdownNow();
         }
@@ -87,6 +87,38 @@ class DirectCallRegistryTest {
         assertThat(registry.status("c1", TOKEN).status()).isEqualTo(Status.FINISHED);
         now.set(DirectCallRegistry.ENDED_TTL.toNanos() + 1);
         assertThat(registry.status("c1", TOKEN).status()).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.endedCount()).isZero();
+    }
+
+    /** A Worker that answers thousands of calls a second still knows the few Console waits for when it is asked again a second later. */
+    @Test
+    void endedCallsConsoleWaitsFor_areNotPushedOutByOrdinaryOnes() {
+        DirectCallRegistry.Call asked = registry.start("asked", TOKEN);
+        assertThat(registry.status("asked", TOKEN).status()).isEqualTo(Status.RUNNING);
+        asked.finished();
+        DirectCallRegistry.Call cancelled = registry.start("cancelled", TOKEN);
+        cancelled.work.declare();
+        cancelled.cancelled();
+        registry.start("answer lost", TOKEN).finished();
+        assertThat(registry.status("answer lost", TOKEN).status()).isEqualTo(Status.FINISHED);
+        DirectCallRegistry.Call probed = registry.start("probed", TOKEN);
+        registry.status("probed", "x".repeat(43));      // another token does not make it one of them
+        probed.finished();
+        for (int i = 0; i < 3 * DirectCallRegistry.MAX_ENDED; i++) {
+            registry.start("c" + i, TOKEN).finished();
+        }
+        for (String id : java.util.List.of("asked", "cancelled", "answer lost")) {
+            assertThat(registry.status(id, TOKEN).status()).as(id).isEqualTo(Status.FINISHED);
+            assertThat(registry.start(id, TOKEN)).as(id).isNull();
+        }
+        assertThat(registry.status("probed", TOKEN).status()).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.endedCount()).isEqualTo(DirectCallRegistry.MAX_ENDED + 3);
+        for (int i = 0; i <= DirectCallRegistry.MAX_RUNNING; i++) {
+            registry.start("w" + i, TOKEN).cancelled();
+        }
+        assertThat(registry.endedCount()).isEqualTo(DirectCallRegistry.MAX_ENDED + DirectCallRegistry.MAX_RUNNING);
+        now.set(DirectCallRegistry.ENDED_TTL.toNanos() + 1);
+        registry.status("any", TOKEN);
         assertThat(registry.endedCount()).isZero();
     }
 
