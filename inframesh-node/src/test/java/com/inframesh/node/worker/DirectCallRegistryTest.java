@@ -1,5 +1,6 @@
 package com.inframesh.node.worker;
 
+import com.inframesh.node.dto.worker.DirectCallStatusResponse;
 import com.inframesh.node.dto.worker.DirectCallStatusResponse.Status;
 import org.junit.jupiter.api.Test;
 
@@ -88,6 +89,28 @@ class DirectCallRegistryTest {
         now.set(DirectCallRegistry.ENDED_TTL.toNanos() + 1);
         assertThat(registry.status("c1", TOKEN).status()).isEqualTo(Status.UNKNOWN);
         assertThat(registry.endedCount()).isZero();
+    }
+
+    /** Losing a record - by count, by age or by a restart - says UNKNOWN, never FINISHED; asking again and running for long lose nothing. */
+    @Test
+    void aLostRecordIsNeverFinished_andLongRunsAndRepeatedQuestionsLoseNothing() {
+        DirectCallRegistry.Call longRun = registry.start("long", TOKEN);
+        now.set(3 * DirectCallRegistry.ENDED_TTL.toNanos());
+        assertThat(registry.status("long", TOKEN).status()).isEqualTo(Status.RUNNING);
+        longRun.finished();
+        for (int i = 0; i < 100; i++) {
+            assertThat(registry.status("long", TOKEN).status()).isEqualTo(Status.FINISHED);
+        }
+        assertThat(registry.endedCount()).isEqualTo(1);
+        assertThat(new DirectCallRegistry().status("long", TOKEN).status()).isEqualTo(Status.UNKNOWN);
+
+        for (int i = 0; i < DirectCallRegistry.MAX_RUNNING; i++) {
+            DirectCallRegistry.Call call = registry.start("w" + i, TOKEN);
+            call.work.declare();
+            call.cancelled();
+        }
+        assertThat(registry.status("long", TOKEN)).isEqualTo(new DirectCallStatusResponse(Status.UNKNOWN, null));
+        assertThat(registry.status("w0", TOKEN).status()).isEqualTo(Status.FINISHED);
     }
 
     /** A Worker that answers thousands of calls a second still knows the few Console waits for when it is asked again a second later. */
