@@ -103,6 +103,15 @@ class DirectCallStatusHttpTest {
 
         @PostMapping(value = NodeEndpoints.STREAM, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
         Object stream(@RequestBody String body) {
+            switch (body) {     // built on the request thread, subscribed by Spring MVC
+                case "declared" -> {
+                    return WorkerCalls.endsOnCancel(Flux.interval(Duration.ofMillis(20)).map(String::valueOf).doOnSubscribe(s -> started.countDown()));
+                }
+                case "declared-blocking" -> {
+                    return Flux.interval(Duration.ofMillis(20)).map(String::valueOf).mergeWith(WorkerCalls.blocking(DirectCallStatusHttpTest::deafWork));
+                }
+                default -> { }
+            }
             if (body.equals("reactive")) {      // the first event makes the response fail once the caller is gone; the other work goes on
                 return Flux.<String>create(sink -> {
                     CompletableFuture.runAsync(DirectCallStatusHttpTest::deafWork);
@@ -303,7 +312,8 @@ class DirectCallStatusHttpTest {
 
     /** The same once events flow: the server then ends the response with a completion, not a cancel, when the caller is gone. */
     @ParameterizedTest
-    @CsvSource({"REACTIVE,own-thread-events,UNKNOWN", "REACTIVE,hot,UNKNOWN", "REACTIVE,x,FINISHED", "SERVLET,reactive,UNKNOWN", "SERVLET,emitter,UNKNOWN"})
+    @CsvSource({"REACTIVE,own-thread-events,UNKNOWN", "REACTIVE,hot,UNKNOWN", "REACTIVE,x,FINISHED", "SERVLET,reactive,UNKNOWN", "SERVLET,emitter,UNKNOWN",
+            "SERVLET,declared,FINISHED"})
     void streamDroppedAfterItsFirstEvent(WebApplicationType type, String body, String expected) throws Exception {
         start(type, "DIRECT_WORKER_CALL_STATUS");
         String id = UUID.randomUUID().toString();
@@ -322,7 +332,25 @@ class DirectCallStatusHttpTest {
         }
         awaitStatus(id, expected);
         Thread.sleep(300);
-        assertThat(status(id)).isEqualTo(expected);
+        assertThat(ask(id, TOKEN, KEY).body()).as("why the end is unknown").isEqualTo(expected.equals("UNKNOWN")
+                ? "{\"status\":\"UNKNOWN\",\"declared\":false}" : "{\"status\":\"" + expected + "\"}");
+    }
+
+    /** Spring MVC: declared blocking work behind a returned Flux keeps the call running after its caller is gone. */
+    @Test
+    void servletDeclaredBlockingWork_isRunningUntilItReallyReturns() throws Exception {
+        start(WebApplicationType.SERVLET, "DIRECT_WORKER_CALL_STATUS");
+        String id = UUID.randomUUID().toString();
+        startThenDisconnect(NodeEndpoints.STREAM, id, "declared-blocking");
+        assertThat(ask(id, TOKEN, KEY).body()).isEqualTo("{\"status\":\"RUNNING\",\"declared\":true}");
+        release.countDown();
+        awaitStatus(id, "FINISHED");
+    }
+
+    @Test
+    void idNeverSeen_doesNotClaimAnythingAboutADeclaration() throws Exception {
+        start(WebApplicationType.REACTIVE, "DIRECT_WORKER_CALL_STATUS");
+        assertThat(ask(UUID.randomUUID().toString(), TOKEN, KEY).body()).isEqualTo("{\"status\":\"UNKNOWN\"}");
     }
 
     /** A stream read to its end, or failing by itself, has ended. */

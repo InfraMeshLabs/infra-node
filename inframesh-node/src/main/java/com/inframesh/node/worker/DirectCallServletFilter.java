@@ -20,7 +20,8 @@ import java.io.IOException;
  * <p>
  * A synchronous handler has ended when it returns - it keeps running after the caller has disconnected. An asynchronous one
  * (a reactive type, {@code DeferredResult}, {@code SseEmitter}) has ended when it completed its response; when the response failed or
- * timed out instead, e.g. because the caller is gone, nothing here shows whether the work behind it stopped: the call is forgotten.
+ * timed out instead, e.g. because the caller is gone, nothing here shows whether the work behind it stopped. The end is then known only
+ * for a handler that described that work with {@link WorkerCalls} on the request thread, e.g. while building the Flux it returns.
  * A call whose id runs or has run here is answered {@code 409} without reaching the handler.
  */
 public class DirectCallServletFilter extends OncePerRequestFilter implements Ordered {
@@ -48,7 +49,12 @@ public class DirectCallServletFilter extends OncePerRequestFilter implements Ord
         }
         boolean async = false;
         try {
-            filterChain.doFilter(request, response);
+            call.work.bind();
+            try {
+                filterChain.doFilter(request, response);
+            } finally {
+                TrackedCall.unbind();
+            }
             if (request.isAsyncStarted()) {
                 request.getAsyncContext().addListener(new AsyncEnd(call));
                 async = true;

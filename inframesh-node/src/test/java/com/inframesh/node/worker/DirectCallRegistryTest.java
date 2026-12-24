@@ -16,14 +16,14 @@ class DirectCallRegistryTest {
     @Test
     void goesFromRunningToFinishedOnce_onlyForItsToken() {
         DirectCallRegistry.Call call = registry.start("a", TOKEN);
-        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.RUNNING);
-        assertThat(registry.status("a", "x".repeat(43))).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("a", TOKEN).status()).isEqualTo(Status.RUNNING);
+        assertThat(registry.status("a", "x".repeat(43)).status()).isEqualTo(Status.UNKNOWN);
         assertThat(registry.start("a", TOKEN)).as("same id while running").isNull();
         call.finished();
-        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.FINISHED);
-        assertThat(registry.status("a", "x".repeat(43))).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("a", TOKEN).status()).isEqualTo(Status.FINISHED);
+        assertThat(registry.status("a", "x".repeat(43)).status()).isEqualTo(Status.UNKNOWN);
         assertThat(registry.start("a", TOKEN)).as("same id after its end").isNull();
-        assertThat(registry.status("never seen", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("never seen", TOKEN).status()).isEqualTo(Status.UNKNOWN);
     }
 
     @Test
@@ -32,16 +32,16 @@ class DirectCallRegistryTest {
         call.work.declare();
         assertThat(call.work.enter()).isTrue();
         call.cancelled();
-        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.RUNNING);
+        assertThat(registry.status("a", TOKEN).status()).isEqualTo(Status.RUNNING);
         call.work.exit();
-        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.FINISHED);
+        assertThat(registry.status("a", TOKEN).status()).isEqualTo(Status.FINISHED);
         assertThat(call.work.enter()).as("work must not start any more").isFalse();
     }
 
     @Test
     void cancelWhoseEndNobodySees_isUnknown() {
         registry.start("a", TOKEN).cancelled();
-        assertThat(registry.status("a", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("a", TOKEN).status()).isEqualTo(Status.UNKNOWN);
         assertThat(registry.runningCount()).isZero();
     }
 
@@ -60,15 +60,15 @@ class DirectCallRegistryTest {
                         () -> { together.await(); call.finished(); return null; },
                         () -> { together.await(); call.cancelled(); return null; },
                         () -> { together.await(); return registry.start(id, TOKEN); },
-                        () -> { together.await(); return registry.status(id, TOKEN); });
+                        () -> { together.await(); return registry.status(id, TOKEN).status(); });
                 var results = threads.invokeAll(ends);
                 assertThat(results.get(2).get()).as("the id is refused while it is known").isNull();
                 assertThat(results.get(3).get()).isEqualTo(Status.RUNNING);
                 call.work.exit();
-                assertThat(registry.status(id, TOKEN)).isEqualTo(Status.FINISHED);
+                assertThat(registry.status(id, TOKEN).status()).isEqualTo(Status.FINISHED);
                 call.finished();    // a late callback
                 call.cancelled();
-                assertThat(registry.status(id, TOKEN)).isEqualTo(Status.FINISHED);
+                assertThat(registry.status(id, TOKEN).status()).isEqualTo(Status.FINISHED);
             }
             assertThat(registry.runningCount()).isZero();
             assertThat(registry.endedCount()).isEqualTo(DirectCallRegistry.MAX_ENDED);
@@ -83,10 +83,10 @@ class DirectCallRegistryTest {
             registry.start("c" + i, TOKEN).finished();
         }
         assertThat(registry.endedCount()).isEqualTo(DirectCallRegistry.MAX_ENDED);
-        assertThat(registry.status("c0", TOKEN)).isEqualTo(Status.UNKNOWN);
-        assertThat(registry.status("c1", TOKEN)).isEqualTo(Status.FINISHED);
+        assertThat(registry.status("c0", TOKEN).status()).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("c1", TOKEN).status()).isEqualTo(Status.FINISHED);
         now.set(DirectCallRegistry.ENDED_TTL.toNanos() + 1);
-        assertThat(registry.status("c1", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("c1", TOKEN).status()).isEqualTo(Status.UNKNOWN);
         assertThat(registry.endedCount()).isZero();
     }
 
@@ -97,11 +97,32 @@ class DirectCallRegistryTest {
         registry.start("3", TOKEN);
         DirectCallRegistry.Call untracked = registry.start("4", TOKEN);
         assertThat(untracked).isNotNull();
-        assertThat(registry.status("4", TOKEN)).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("4", TOKEN).status()).isEqualTo(Status.UNKNOWN);
         untracked.finished();
-        assertThat(registry.status("4", TOKEN)).isEqualTo(Status.UNKNOWN);
-        assertThat(registry.status("1", TOKEN)).isEqualTo(Status.RUNNING);
+        assertThat(registry.status("4", TOKEN).status()).isEqualTo(Status.UNKNOWN);
+        assertThat(registry.status("1", TOKEN).status()).isEqualTo(Status.RUNNING);
         first.finished();
-        assertThat(registry.status("1", TOKEN)).isEqualTo(Status.FINISHED);
+        assertThat(registry.status("1", TOKEN).status()).isEqualTo(Status.FINISHED);
+    }
+
+    /** Only the cancelled, undeclared call itself says declared=false - not a limit, an expiry, another token or an id never seen here. */
+    @Test
+    void declaredFalse_isSaidForThatCallOnly() {
+        for (String id : new String[]{"a", "b", "c"}) {
+            registry.start(id, TOKEN);
+        }
+        DirectCallRegistry.Call untracked = registry.start("d", TOKEN);
+        untracked.cancelled();
+        assertThat(registry.status("d", TOKEN).declared()).as("past the limit").isNull();
+        assertThat(registry.status("a", TOKEN).declared()).as("still running: it may declare").isNull();
+        assertThat(registry.status("never seen", TOKEN).declared()).isNull();
+
+        DirectCallRegistry undeclared = new DirectCallRegistry(now::get, 3);
+        undeclared.start("a", TOKEN).cancelled();
+        assertThat(undeclared.status("a", TOKEN).declared()).isFalse();
+        assertThat(undeclared.status("a", "x".repeat(43)).declared()).as("another token").isNull();
+        assertThat(undeclared.start("a", TOKEN)).as("the id is still refused").isNull();
+        now.set(DirectCallRegistry.ENDED_TTL.toNanos() + 1);
+        assertThat(undeclared.status("a", TOKEN).declared()).as("forgotten").isNull();
     }
 }

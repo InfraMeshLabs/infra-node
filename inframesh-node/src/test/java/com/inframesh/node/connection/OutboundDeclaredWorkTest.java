@@ -99,14 +99,59 @@ class OutboundDeclaredWorkTest {
         assertThat(active.get()).isZero();
     }
 
+    /** Every cancelled stream gets an answer, so that Console need not guess whether a mark is still on its way: here the end, at once. */
     @Test
-    void undeclaredStream_isNeitherMarkedNorReportedOnItsConnection() throws Exception {
+    void undeclaredStream_isNotMarked_andItsCancelIsAnsweredAtOnce() throws Exception {
         connect(null, request -> Mono.fromCallable(this::ignoresTheCancel).subscribeOn(Schedulers.boundedElastic()).flux());
         send(NodeMessageType.STREAM_REQUEST, "s1");
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
         send(NodeMessageType.CANCEL, "s1");
+        assertThat(next()).isEqualTo("REQUEST_ENDED s1 CANCELLED");
         awaitTrue(() -> active.get() == 0);
         assertNothingFor(300);
+    }
+
+    /** The cancel overtakes the declaration: the mark answers it, the declared work never starts, and the end follows. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancelWhileTheHandlerIsStillBuildingItsStream_isAnsweredByAMark(boolean declares) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger runs = new java.util.concurrent.atomic.AtomicInteger();
+        connect(null, request -> {
+            ignoresTheCancel();
+            Mono<String> work = Mono.fromCallable(() -> "run " + runs.incrementAndGet());
+            return (declares ? WorkerCalls.blocking(() -> "run " + runs.incrementAndGet()) : work).flux();
+        });
+        send(NodeMessageType.STREAM_REQUEST, "s1");
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        send(NodeMessageType.CANCEL, "s1");
+        assertThat(next()).isEqualTo("HEARTBEAT s1");
+        assertNothingFor(300);
+        release.countDown();
+        String answer = next();
+        if (answer.equals("HEARTBEAT s1")) {
+            answer = next();        // the declaration itself, right behind
+        }
+        assertThat(answer).isEqualTo("REQUEST_ENDED s1 CANCELLED");
+        assertNothingFor(200);
+        assertThat(runs).hasValue(0);
+    }
+
+    /** CANCEL right behind its STREAM_REQUEST, many times: whatever it meets, there is exactly one end, and never a mark after it that Console would wait on. */
+    @Test
+    void cancelRightBehindTheRequest_alwaysEndsOnce() throws Exception {
+        connect(null, request -> WorkerCalls.endsOnCancel(Flux.never()));
+        for (int i = 0; i < 300; i++) {
+            send(NodeMessageType.STREAM_REQUEST, "s" + i);
+            send(NodeMessageType.CANCEL, "s" + i);
+        }
+        java.util.Set<String> ended = new java.util.HashSet<>();
+        while (ended.size() < 300) {
+            String message = next();
+            if (message.startsWith("REQUEST_ENDED")) {
+                assertThat(ended.add(message)).isTrue();
+            }
+        }
+        awaitTrue(() -> active.get() == 0);
     }
 
     @Test

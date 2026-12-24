@@ -13,7 +13,8 @@ import java.util.concurrent.CancellationException;
  * modes. Console keeps the Worker slot of a cancelled call until the work described here has ended:
  * <ul>
  *     <li>DIRECT, with {@link com.inframesh.node.enums.NodeCapability#DIRECT_WORKER_CALL_STATUS}: a cancelled WebFlux call whose handler
- *     uses neither method is reported as {@code UNKNOWN}, never as {@code FINISHED}.</li>
+ *     uses neither method is reported as {@code UNKNOWN} with {@code declared=false}, never as {@code FINISHED}, and its slot is free at
+ *     once. In Spring MVC use them on the request thread, while building what the handler returns.</li>
  *     <li>OUTBOUND, with a Console that supports it (0.4.0): a cancelled call whose handler uses neither method is over when its stream
  *     has been cancelled or its handler has returned, whatever still runs behind it.</li>
  * </ul>
@@ -60,8 +61,9 @@ public final class WorkerCalls {
     public static <T> Flux<T> endsOnCancel(Flux<T> source) {
         TrackedCall built = TrackedCall.current();
         return Flux.deferContextual(context -> {
-            declare(context, built);
-            return source;
+            TrackedCall call = declare(context, built);
+            // Counted until this subscription is really over: an answer or a failure that overtakes the cancel must not end the call first.
+            return call != null && call.enter() ? source.doFinally(signal -> call.exit()) : source;
         });
     }
 

@@ -129,6 +129,7 @@ final class OutboundStreamRegistry<Q, T> {
         private final AtomicLong sequence = new AtomicLong();
         private final AtomicReference<Subscription> subscription = new AtomicReference<>();
         private final AtomicBoolean terminated = new AtomicBoolean();
+        private volatile boolean started;
         private final TrackedCall call;
 
         private ActiveStream(WebSocket webSocket, String requestId) {
@@ -142,6 +143,7 @@ final class OutboundStreamRegistry<Q, T> {
         }
 
         void run(Q request) {
+            started = true;
             if (terminated.get()) {
                 ended(NodeRequestOutcome.CANCELLED); // cancelled before the handler even started
                 return;
@@ -203,11 +205,16 @@ final class OutboundStreamRegistry<Q, T> {
             if (!terminate()) {
                 return;
             }
+            // Console waits briefly for an answer to every CANCEL: the end, or the mark if the end comes later.
             Subscription s = subscription.get();
             if (s != null) {
                 s.cancel();
                 ended(NodeRequestOutcome.CANCELLED);
-            } // else the handler call has not returned a stream yet (or never ran): run() / onSubscribe() records the end
+            } else if (!started) {
+                ended(NodeRequestOutcome.CANCELLED); // still queued: run() will not call the handler
+            } else if (inference) {
+                connection.markStream(webSocket, requestId); // inside the handler call: run() / onSubscribe() records the end
+            }
             log.info("Cancelled outbound stream, requestId={}, reason={}", requestId, reason);
         }
 
@@ -229,7 +236,7 @@ final class OutboundStreamRegistry<Q, T> {
                     activeRequestCounter.decrement(); // counted until its work has ended
                 }
                 if (inference) {
-                    connection.requestEnded(webSocket, requestId, outcome, cancelled && call.declared());
+                    connection.requestEnded(webSocket, requestId, outcome, cancelled);
                 }
             });
         }

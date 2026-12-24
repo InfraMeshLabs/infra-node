@@ -27,10 +27,10 @@ class WorkerCallsTest {
     }
 
     private void awaitFinished() throws InterruptedException {
-        for (int i = 0; i < 250 && registry.status(ID, TOKEN) != Status.FINISHED; i++) {
+        for (int i = 0; i < 250 && registry.status(ID, TOKEN).status() != Status.FINISHED; i++) {
             Thread.sleep(20);
         }
-        assertThat(registry.status(ID, TOKEN)).isEqualTo(Status.FINISHED);
+        assertThat(registry.status(ID, TOKEN).status()).isEqualTo(Status.FINISHED);
     }
 
     @Test
@@ -38,7 +38,7 @@ class WorkerCallsTest {
         Flux<Long> source = WorkerCalls.endsOnCancel(WorkerCalls.endsOnCancel(Flux.interval(Duration.ofMillis(5)).take(2)).repeat());
         Disposable running = subscribe(source);
         Thread.sleep(50);
-        assertThat(registry.status(ID, TOKEN)).isEqualTo(Status.RUNNING);
+        assertThat(registry.status(ID, TOKEN).status()).isEqualTo(Status.RUNNING);
         running.dispose();
         call.cancelled();
         call.cancelled();
@@ -64,7 +64,7 @@ class WorkerCallsTest {
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
         running.dispose();
         call.cancelled();
-        assertThat(registry.status(ID, TOKEN)).isEqualTo(Status.RUNNING);
+        assertThat(registry.status(ID, TOKEN).status()).isEqualTo(Status.RUNNING);
         release.countDown();
         awaitFinished();
     }
@@ -103,9 +103,93 @@ class WorkerCallsTest {
             canceller.start();
             raced.finished();
             canceller.join();
-            assertThat(each.status(ID, TOKEN)).isEqualTo(Status.FINISHED);
+            assertThat(each.status(ID, TOKEN).status()).isEqualTo(Status.FINISHED);
             assertThat(each.endedCount()).isEqualTo(1);
             assertThat(each.runningCount()).isZero();
         }
+    }
+
+    private String answer() {
+        var answer = registry.status(ID, TOKEN);
+        return answer.status() + " " + answer.declared();
+    }
+
+    private static final Flux<String> OWN_THREAD = Flux.create(sink -> new Thread(() -> sink.next("x")).start());
+
+    /** Where a declaration may sit in the handler's pipeline: the subscriber's context finds it on any thread. */
+    static java.util.stream.Stream<Flux<?>> declaredSomewhere() {
+        reactor.core.scheduler.Scheduler other = reactor.core.scheduler.Schedulers.boundedElastic();
+        return java.util.stream.Stream.of(
+                WorkerCalls.endsOnCancel(Flux.never()).subscribeOn(other),
+                WorkerCalls.endsOnCancel(Flux.never()).publishOn(other),
+                Flux.just(1).publishOn(other).concatMap(x -> WorkerCalls.endsOnCancel(Flux.never())),
+                Mono.fromCallable(() -> 1).subscribeOn(other).flatMapMany(x -> Flux.defer(() -> WorkerCalls.endsOnCancel(Flux.never()))),
+                Flux.just(1).concatWith(WorkerCalls.endsOnCancel(Flux.<Integer>error(new IllegalStateException())).retryWhen(reactor.util.retry.Retry.fixedDelay(100, Duration.ofMillis(5)))),
+                WorkerCalls.endsOnCancel(WorkerCalls.endsOnCancel(Flux.never())));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("declaredSomewhere")
+    void declarationAnywhereInThePipeline_isSeen(Flux<?> handler) throws Exception {
+        Disposable running = subscribe(handler);
+        for (int i = 0; i < 250 && !answer().equals("RUNNING true"); i++) {
+            Thread.sleep(10);
+        }
+        assertThat(answer()).isEqualTo("RUNNING true");
+        running.dispose();
+        call.cancelled();
+        awaitFinished();
+        assertThat(registry.runningCount()).isZero();
+    }
+
+    /** False is said only once nothing can be declared any more - never while the handler may still do so. */
+    @Test
+    void undeclared_isSaidOnlyAfterTheCallIsOver() {
+        Disposable running = subscribe(OWN_THREAD);
+        assertThat(answer()).isEqualTo("RUNNING null");
+        running.dispose();
+        call.cancelled();
+        assertThat(answer()).isEqualTo("UNKNOWN false");
+        call.work.declare();
+        assertThat(answer()).as("too late to change it").isEqualTo("UNKNOWN false");
+        assertThat(call.work.enter()).as("and nothing it declares starts").isFalse();
+    }
+
+    /** The handling may be over before the cancel has reached the declared source (another thread, another stack): not an end yet. */
+    @Test
+    void declaredStream_isRunningUntilItsOwnSubscriptionIsOver() throws Exception {
+        Disposable running = subscribe(WorkerCalls.endsOnCancel(Flux.never()));
+        call.cancelled();
+        assertThat(answer()).isEqualTo("RUNNING true");
+        running.dispose();
+        awaitFinished();
+    }
+
+    /** Two subscriptions of one declared source in the same call: the call has ended with the last one. */
+    @Test
+    void severalSubscriptions_endWithTheLast() throws Exception {
+        Flux<Object> source = WorkerCalls.endsOnCancel(Flux.never());
+        Disposable first = subscribe(source);
+        Disposable second = subscribe(source);
+        call.cancelled();
+        first.dispose();
+        assertThat(answer()).isEqualTo("RUNNING true");
+        second.dispose();
+        awaitFinished();
+    }
+
+    /** What the SDK cannot see, by contract: a declaration made by a thread or a subscription that has no connection to the call. */
+    @Test
+    void declarationOutsideTheCallsPipeline_isNotSeen() throws Exception {
+        CountDownLatch ran = new CountDownLatch(1);
+        Disposable running = subscribe(Flux.create(sink -> new Thread(() -> {
+            WorkerCalls.blocking(() -> "x").block();
+            ran.countDown();
+        }).start()));
+        assertThat(ran.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(answer()).isEqualTo("RUNNING null");
+        running.dispose();
+        call.cancelled();
+        assertThat(answer()).isEqualTo("UNKNOWN false");
     }
 }

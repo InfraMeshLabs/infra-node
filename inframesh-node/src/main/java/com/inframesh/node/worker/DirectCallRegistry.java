@@ -1,5 +1,6 @@
 package com.inframesh.node.worker;
 
+import com.inframesh.node.dto.worker.DirectCallStatusResponse;
 import com.inframesh.node.dto.worker.DirectCallStatusResponse.Status;
 
 import java.nio.charset.StandardCharsets;
@@ -22,7 +23,8 @@ import java.util.regex.Pattern;
  *     <li>A call goes from running to ended once and never back; the same id is refused while either is remembered.</li>
  *     <li>A running call is never dropped to make room: past {@link #MAX_RUNNING} a new call is served untracked. At most
  *     {@link #MAX_ENDED} ended calls are kept, for {@link #ENDED_TTL}, oldest first out.</li>
- *     <li>An end that could not be observed (see the two filters) is forgotten, not recorded.</li>
+ *     <li>A cancelled call whose handler declared nothing (see the two filters) is remembered as exactly that: its end is unknown, and
+ *     Console may be told that it is unknown because nothing was declared - not because of a restart or a limit.</li>
  * </ul>
  * In memory only: a restarted Worker knows nothing. Nothing of the request or its result is kept.
  */
@@ -41,7 +43,10 @@ public final class DirectCallRegistry {
     private final LongSupplier nanoTime;
     private final int maxRunning;
 
-    private record Ended(byte[] tokenHash, long atNanos) {
+    private static final DirectCallStatusResponse CANNOT_SAY = new DirectCallStatusResponse(Status.UNKNOWN, null);
+
+    /** @param known false: cancelled, and the handler had not declared its work - whether that still runs is unknown */
+    private record Ended(byte[] tokenHash, long atNanos, boolean known) {
     }
 
     public DirectCallRegistry() {
@@ -70,15 +75,19 @@ public final class DirectCallRegistry {
         return call;
     }
 
-    synchronized Status status(String callId, String token) {
+    synchronized DirectCallStatusResponse status(String callId, String token) {
         dropExpired();
         byte[] hash = sha256(token);
         Call call = running.get(callId);
         if (call != null) {
-            return MessageDigest.isEqual(call.tokenHash, hash) ? Status.RUNNING : Status.UNKNOWN;
+            // A handler that has not declared anything yet still may - that is not "false".
+            return MessageDigest.isEqual(call.tokenHash, hash) ? new DirectCallStatusResponse(Status.RUNNING, call.work.declared() ? true : null) : CANNOT_SAY;
         }
         Ended end = ended.get(callId);
-        return end != null && MessageDigest.isEqual(end.tokenHash, hash) ? Status.FINISHED : Status.UNKNOWN;
+        if (end == null || !MessageDigest.isEqual(end.tokenHash, hash)) {
+            return CANNOT_SAY;
+        }
+        return end.known ? new DirectCallStatusResponse(Status.FINISHED, null) : new DirectCallStatusResponse(Status.UNKNOWN, false);
     }
 
     private void dropExpired() {
@@ -121,8 +130,8 @@ public final class DirectCallRegistry {
 
         private void ended(boolean known) {
             synchronized (DirectCallRegistry.this) {
-                if (running.remove(callId, this) && known) {
-                    ended.put(callId, new Ended(tokenHash, nanoTime.getAsLong()));
+                if (running.remove(callId, this)) {
+                    ended.put(callId, new Ended(tokenHash, nanoTime.getAsLong(), known));
                     if (ended.size() > MAX_ENDED) {
                         ended.remove(ended.keySet().iterator().next());
                     }

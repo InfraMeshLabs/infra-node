@@ -36,12 +36,21 @@ public final class TrackedCall {
 
     /** Calls the handler so that {@link WorkerCalls} used on this thread meanwhile belongs to this call. */
     public <T> T handle(Supplier<T> handler) {
-        CURRENT.set(this);
+        bind();
         try {
             return handler.get();
         } finally {
-            CURRENT.remove();
+            unbind();
         }
+    }
+
+    /** {@link #handle} for a caller that cannot use a lambda: {@link WorkerCalls} on this thread belongs to this call until {@link #unbind}. */
+    void bind() {
+        CURRENT.set(this);
+    }
+
+    static void unbind() {
+        CURRENT.remove();
     }
 
     /** Subscribes so that {@link WorkerCalls} used anywhere in {@code source} belongs to this call. */

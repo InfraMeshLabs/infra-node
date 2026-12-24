@@ -19,8 +19,8 @@ import reactor.core.publisher.SignalType;
 /**
  * WebFlux side of {@link DirectCallServletFilter}. A call has ended when its response completed or failed. When it was cancelled
  * or its body cut off instead (the caller is gone), nothing here shows whether the work behind it stopped - blocking work, work on a thread of its own and
- * a shared (hot) publisher go on. The end is then known only for a handler that says so with {@link WorkerCalls}; otherwise the call is
- * forgotten.
+ * a shared (hot) publisher go on. The end is then known only for a handler that says so with {@link WorkerCalls}; otherwise
+ * its end stays unknown.
  */
 public class DirectCallWebFilter implements WebFilter, Ordered {
 

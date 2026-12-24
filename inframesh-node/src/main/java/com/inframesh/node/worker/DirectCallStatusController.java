@@ -29,6 +29,6 @@ public class DirectCallStatusController {
         if (callId == null || !DirectCallRegistry.isToken(token)) {
             return ResponseEntity.badRequest().build();
         }
-        return ResponseEntity.ok(new DirectCallStatusResponse(registry.status(callId, token)));
+        return ResponseEntity.ok(registry.status(callId, token));
     }
 }

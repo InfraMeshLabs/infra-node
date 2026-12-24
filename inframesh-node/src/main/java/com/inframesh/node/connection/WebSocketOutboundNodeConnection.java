@@ -904,7 +904,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         requestEnded(originatingWebSocket, finalMessage.requestId(), outcome, false);
     }
 
-    /** Tells Console that the end of this stream will be reported if it is cancelled - sent before the stream's work starts. */
+    /** Tells Console that the end of this stream comes later than its cancel: before declared work starts, or if a cancel finds the handler call running. */
     void markStream(WebSocket originatingWebSocket, String requestId) {
         if (this.webSocket == originatingWebSocket && takesMarks(originatingWebSocket)) {
             send(newEnvelope(NodeMessageType.HEARTBEAT, requestId, new NodeHeartbeat()));
@@ -916,7 +916,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
      * stream was cancelled, and none of the work it described with {@code WorkerCalls} runs any more - not merely asked to stop. If that
      * connection is already gone, the end is reported on the current one now, or on the next one.
      *
-     * @param awaited Console holds the slot of this request until it is told, even on the same connection ({@link #markStream})
+     * @param awaited a cancelled stream: Console waits to be told, even on the same connection
      */
     void requestEnded(WebSocket originatingWebSocket, String requestId, NodeRequestOutcome outcome, boolean awaited) {
         try {
