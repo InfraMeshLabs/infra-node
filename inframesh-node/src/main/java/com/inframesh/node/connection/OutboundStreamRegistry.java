@@ -8,6 +8,7 @@ import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeMessageType;
 import com.inframesh.node.enums.NodeRequestOutcome;
 import com.inframesh.node.monitor.ActiveRequestCounter;
+import com.inframesh.node.worker.TrackedCall;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
@@ -33,9 +34,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * Every stream ends exactly once - on completion, error or cancellation,
  * whichever comes first ({@link ActiveStream#terminate()}) - and that single
- * point is where it leaves the registry and the active request count. A CANCEL
- * therefore never decrements the count itself; it cancels the stream, and the
- * stream's own termination does.
+ * point is where it leaves the registry. A completed or failed stream leaves the
+ * active request count there too; a cancelled one only when the work its handler
+ * described with {@code WorkerCalls} has ended.
  *
  * Kept out of the connection class so {@code org.reactivestreams} types are
  * only loaded when a {@link NodeStreamRequestHandler} is actually configured.
@@ -100,6 +101,9 @@ final class OutboundStreamRegistry<Q, T> {
             return;
         }
         activeRequestCounter.increment();
+        if (inference) {
+            connection.requestStarted();
+        }
 
         executor.execute(() -> stream.run(request));
     }
@@ -125,10 +129,16 @@ final class OutboundStreamRegistry<Q, T> {
         private final AtomicLong sequence = new AtomicLong();
         private final AtomicReference<Subscription> subscription = new AtomicReference<>();
         private final AtomicBoolean terminated = new AtomicBoolean();
+        private final TrackedCall call;
 
         private ActiveStream(WebSocket webSocket, String requestId) {
             this.webSocket = webSocket;
             this.requestId = requestId;
+            this.call = new TrackedCall(() -> {
+                if (inference) {
+                    connection.markStream(webSocket, requestId);
+                }
+            });
         }
 
         void run(Q request) {
@@ -139,12 +149,12 @@ final class OutboundStreamRegistry<Q, T> {
 
             Publisher<T> publisher;
             try {
-                publisher = Objects.requireNonNull(handler.handle(request), "NodeStreamRequestHandler returned null");
+                publisher = Objects.requireNonNull(call.handle(() -> handler.handle(request)), "NodeStreamRequestHandler returned null");
             } catch (RuntimeException e) {
                 onError(e);
                 return;
             }
-            publisher.subscribe(this);
+            call.subscribe(publisher, this);
         }
 
         @Override
@@ -173,6 +183,7 @@ final class OutboundStreamRegistry<Q, T> {
                 ended(NodeRequestOutcome.CANCELLED); // e.g. the handler threw after the stream was cancelled
                 return;
             }
+            activeRequestCounter.decrement();
             log.warn("Outbound stream failed, requestId={}", requestId, error);
             send(NodeMessageType.STREAM_ERROR, NodeErrorCarrier.toNodeError(error));
             ended(NodeRequestOutcome.FAILED);
@@ -183,6 +194,7 @@ final class OutboundStreamRegistry<Q, T> {
             if (!terminate()) {
                 return;
             }
+            activeRequestCounter.decrement();
             send(NodeMessageType.STREAM_COMPLETE, new NodeStreamComplete(sequence.get()));
             ended(NodeRequestOutcome.COMPLETED);
         }
@@ -205,16 +217,21 @@ final class OutboundStreamRegistry<Q, T> {
                 return false;
             }
             activeStreams.remove(requestId, this);
-            activeRequestCounter.decrement();
             return true;
         }
 
-        // The end Console may have to be told about after a reconnect. Not part of terminate(): a stream cancelled while its
-        // handler call is still running has not ended.
+        // The end Console may have to be told about. Not part of terminate(): a stream cancelled while its handler call or work it
+        // described with WorkerCalls is still running has not ended.
         private void ended(NodeRequestOutcome outcome) {
-            if (inference) {
-                connection.requestEnded(webSocket, requestId, outcome);
-            }
+            boolean cancelled = outcome == NodeRequestOutcome.CANCELLED;
+            call.over(!cancelled, known -> {
+                if (cancelled) {
+                    activeRequestCounter.decrement(); // counted until its work has ended
+                }
+                if (inference) {
+                    connection.requestEnded(webSocket, requestId, outcome, cancelled && call.declared());
+                }
+            });
         }
 
         private void send(NodeMessageType type, Object payload) {

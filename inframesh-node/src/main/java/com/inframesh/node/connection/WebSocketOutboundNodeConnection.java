@@ -126,6 +126,9 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     private final OutboundRequestRegistry requests;
     // Ended inference requests Console may not know about - reported after a reconnect.
     private final EndedRequests endedRequests = new EndedRequests();
+    // Inference requests taken whose end has not gone through requestEnded() yet.
+    private final AtomicInteger unended = new AtomicInteger();
+    private static final long SHUTDOWN_WAIT_NANOS = TimeUnit.SECONDS.toNanos(1);
 
     private final AtomicReference<NodeConnectionState> state =
             new AtomicReference<>(NodeConnectionState.DISCONNECTED);
@@ -235,14 +238,30 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         cancelReconnect();
         stopHeartbeat();
         stopHealthReporting();
-        state.set(NodeConnectionState.DISCONNECTED);
         cancelStreams("outbound connection closed");
         cancelRequests(null, "outbound connection closed");
+        awaitEnds();
+        state.set(NodeConnectionState.DISCONNECTED);
 
         WebSocket ws = this.webSocket;
         this.webSocket = null;
         if (ws != null) {
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "shutdown");
+        }
+    }
+
+    // While still connected: the ends of the requests just cancelled let Console return their slots. After the process is gone nobody can
+    // report them, and Console would hold each slot for its whole grace period. Bounded - work that ignores the cancel does not hold up
+    // the shutdown.
+    private void awaitEnds() {
+        long started = System.nanoTime();
+        while (isConnected() && unended.get() > 0 && System.nanoTime() - started < SHUTDOWN_WAIT_NANOS) {
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
         }
     }
 
@@ -407,7 +426,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
             WebSocket.Builder handshake = httpClient.newWebSocketBuilder()
                     .header(NODE_ID_HEADER, String.valueOf(properties.getNodeId()))
                     .header(NODE_CREDENTIAL_HEADER, properties.getCredential())
-                    .subprotocols(NodeRequestsEnded.SUBPROTOCOL);
+                    .subprotocols(NodeRequestsEnded.SUBPROTOCOL_V2, NodeRequestsEnded.SUBPROTOCOL);
             if (SDK_VERSION != null) {
                 handshake.header(SDK_VERSION_HEADER, SDK_VERSION);
             }
@@ -791,7 +810,10 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
         log.debug("Received message from InfraMesh Console, type={}", envelope.type());
 
-        if (envelope.type() == NodeMessageType.REQUEST) {
+        if (shuttingDown.get() && (envelope.type() == NodeMessageType.REQUEST || envelope.type() == NodeMessageType.STREAM_REQUEST)) {
+            sendIfSameConnection(webSocket, newEnvelope(NodeMessageType.ERROR, envelope.requestId(),
+                    new NodeError(NodeError.REQUEST_FAILED, "Node is shutting down")));
+        } else if (envelope.type() == NodeMessageType.REQUEST) {
             handleRequest(webSocket, envelope);
         } else if (streams != null && envelope.type() == NodeMessageType.STREAM_REQUEST) {
             streams.start(webSocket, envelope);
@@ -872,25 +894,51 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
     /** Sends an inference request's final message, if its connection is still the current one, and records its end. */
     void sendFinal(WebSocket originatingWebSocket, NodeEnvelope<?> finalMessage) {
-        sendIfSameConnection(originatingWebSocket, finalMessage);
-        requestEnded(originatingWebSocket, finalMessage.requestId(), finalMessage.type() == NodeMessageType.RESPONSE ? NodeRequestOutcome.COMPLETED
+        NodeRequestOutcome outcome = finalMessage.type() == NodeMessageType.RESPONSE ? NodeRequestOutcome.COMPLETED
                 : finalMessage.payload() instanceof NodeError error && NodeError.CANCELLED.equals(error.code()) ? NodeRequestOutcome.CANCELLED
-                : NodeRequestOutcome.FAILED);
+                : NodeRequestOutcome.FAILED;
+        // Cancelled by this node's own shutdown: the client is to see a lost connection, not an answer - only the end is reported.
+        if (outcome != NodeRequestOutcome.CANCELLED || !shuttingDown.get()) {
+            sendIfSameConnection(originatingWebSocket, finalMessage);
+        }
+        requestEnded(originatingWebSocket, finalMessage.requestId(), outcome, false);
+    }
+
+    /** Tells Console that the end of this stream will be reported if it is cancelled - sent before the stream's work starts. */
+    void markStream(WebSocket originatingWebSocket, String requestId) {
+        if (this.webSocket == originatingWebSocket && takesMarks(originatingWebSocket)) {
+            send(newEnvelope(NodeMessageType.HEARTBEAT, requestId, new NodeHeartbeat()));
+        }
     }
 
     /**
      * An inference request from {@code originatingWebSocket} is over: its handler call has returned, never started, or its
-     * stream was cancelled - not merely asked to stop. If that connection is already gone, the end is reported on the
-     * current one now, or on the next one.
+     * stream was cancelled, and none of the work it described with {@code WorkerCalls} runs any more - not merely asked to stop. If that
+     * connection is already gone, the end is reported on the current one now, or on the next one.
+     *
+     * @param awaited Console holds the slot of this request until it is told, even on the same connection ({@link #markStream})
      */
-    void requestEnded(WebSocket originatingWebSocket, String requestId, NodeRequestOutcome outcome) {
+    void requestEnded(WebSocket originatingWebSocket, String requestId, NodeRequestOutcome outcome, boolean awaited) {
+        try {
+            recordEnd(originatingWebSocket, requestId, outcome, awaited);
+        } finally {
+            unended.decrementAndGet();
+        }
+    }
+
+    /** An inference request was taken; {@link #requestEnded} is called for it exactly once. */
+    void requestStarted() {
+        unended.incrementAndGet();
+    }
+
+    private void recordEnd(WebSocket originatingWebSocket, String requestId, NodeRequestOutcome outcome, boolean awaited) {
         if (requestId == null) {
             return;
         }
         // Recorded before the check below, so a reconnect in between either finds it (onOpen) or is seen here.
         endedRequests.add(requestId, outcome, originatingWebSocket, System.nanoTime());
         WebSocket current = this.webSocket;
-        if (current != null && current != originatingWebSocket) {
+        if (current != null && (current != originatingWebSocket || awaited && takesMarks(current) || shuttingDown.get())) {
             reportEnded(current, List.of(new NodeRequestsEnded.Ended(requestId, outcome)));
         }
     }
@@ -929,7 +977,11 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
     // An older Console selects no subprotocol, and would log every message of a type it does not know.
     private static boolean understandsEnds(WebSocket webSocket) {
-        return NodeRequestsEnded.SUBPROTOCOL.equals(webSocket.getSubprotocol());
+        return NodeRequestsEnded.SUBPROTOCOL.equals(webSocket.getSubprotocol()) || takesMarks(webSocket);
+    }
+
+    private static boolean takesMarks(WebSocket webSocket) {
+        return NodeRequestsEnded.SUBPROTOCOL_V2.equals(webSocket.getSubprotocol());
     }
 
     private void handleEndsAcknowledged(JsonNode payload) {

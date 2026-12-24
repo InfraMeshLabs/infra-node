@@ -97,72 +97,35 @@ public final class DirectCallRegistry {
         }
     }
 
-    /** One call. It has ended when its handling is over <em>and</em> no blocking work it started ({@link DirectCalls}) still runs. */
+    /** One call. It has ended when its handling is over <em>and</em> no work it described with {@link WorkerCalls} still runs. */
     final class Call {
 
+        final TrackedCall work = new TrackedCall(() -> { });
         private final String callId;
         private final byte[] tokenHash;
-        // Guarded by the registry.
-        private int blockingWork;
-        private boolean observable;
-        private boolean over;
-        private boolean endKnown;
 
         private Call(String callId, byte[] tokenHash) {
             this.callId = callId;
             this.tokenHash = tokenHash;
         }
 
-        /** The handler describes its work through {@link DirectCalls}: its end is known even after a cancel. */
-        void observe() {
-            synchronized (DirectCallRegistry.this) {
-                observable = true;
-            }
-        }
-
-        /** False: the call is already over, the work must not start. */
-        boolean enter() {
-            synchronized (DirectCallRegistry.this) {
-                if (over) {
-                    return false;
-                }
-                blockingWork++;
-                return true;
-            }
-        }
-
-        void exit() {
-            synchronized (DirectCallRegistry.this) {
-                blockingWork--;
-                settle();
-            }
-        }
-
         /** The handler returned, or its response completed or failed. */
         void finished() {
-            over(true);
+            work.over(true, this::ended);
         }
 
         /** The caller is gone and the handling was cancelled, which by itself does not say that the work stopped. */
         void cancelled() {
-            over(false);
+            work.over(false, this::ended);
         }
 
-        private void over(boolean known) {
+        private void ended(boolean known) {
             synchronized (DirectCallRegistry.this) {
-                if (!over) {
-                    over = true;
-                    endKnown = known || observable;
-                    settle();
-                }
-            }
-        }
-
-        private void settle() {
-            if (over && blockingWork == 0 && running.remove(callId, this) && endKnown) {
-                ended.put(callId, new Ended(tokenHash, nanoTime.getAsLong()));
-                if (ended.size() > MAX_ENDED) {
-                    ended.remove(ended.keySet().iterator().next());
+                if (running.remove(callId, this) && known) {
+                    ended.put(callId, new Ended(tokenHash, nanoTime.getAsLong()));
+                    if (ended.size() > MAX_ENDED) {
+                        ended.remove(ended.keySet().iterator().next());
+                    }
                 }
             }
         }

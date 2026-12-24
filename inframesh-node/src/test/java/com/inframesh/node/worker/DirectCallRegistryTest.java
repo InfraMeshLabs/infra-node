@@ -29,13 +29,13 @@ class DirectCallRegistryTest {
     @Test
     void blockingWorkKeepsTheCallRunning_andItsEndIsKnownEvenAfterACancel() {
         DirectCallRegistry.Call call = registry.start("a", TOKEN);
-        call.observe();
-        assertThat(call.enter()).isTrue();
+        call.work.declare();
+        assertThat(call.work.enter()).isTrue();
         call.cancelled();
         assertThat(registry.status("a", TOKEN)).isEqualTo(Status.RUNNING);
-        call.exit();
+        call.work.exit();
         assertThat(registry.status("a", TOKEN)).isEqualTo(Status.FINISHED);
-        assertThat(call.enter()).as("work must not start any more").isFalse();
+        assertThat(call.work.enter()).as("work must not start any more").isFalse();
     }
 
     @Test
@@ -53,8 +53,8 @@ class DirectCallRegistryTest {
             for (int i = 0; i < 2_000; i++) {
                 String id = "race-" + i;
                 DirectCallRegistry.Call call = registry.start(id, TOKEN);
-                call.observe();
-                call.enter();
+                call.work.declare();
+                call.work.enter();
                 java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(4);
                 var ends = java.util.List.<java.util.concurrent.Callable<Object>>of(
                         () -> { together.await(); call.finished(); return null; },
@@ -64,7 +64,7 @@ class DirectCallRegistryTest {
                 var results = threads.invokeAll(ends);
                 assertThat(results.get(2).get()).as("the id is refused while it is known").isNull();
                 assertThat(results.get(3).get()).isEqualTo(Status.RUNNING);
-                call.exit();
+                call.work.exit();
                 assertThat(registry.status(id, TOKEN)).isEqualTo(Status.FINISHED);
                 call.finished();    // a late callback
                 call.cancelled();

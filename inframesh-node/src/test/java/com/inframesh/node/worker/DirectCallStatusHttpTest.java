@@ -135,8 +135,8 @@ class DirectCallStatusHttpTest {
         @PostMapping(NodeEndpoints.INVOKE)
         Mono<String> invoke(@RequestBody String body) {
             return switch (body) {
-                case "block" -> DirectCalls.blocking(DirectCallStatusHttpTest::deafWork);
-                case "timeout" -> DirectCalls.blocking(DirectCallStatusHttpTest::deafWork).timeout(Duration.ofMillis(200));
+                case "block" -> WorkerCalls.blocking(DirectCallStatusHttpTest::deafWork);
+                case "timeout" -> WorkerCalls.blocking(DirectCallStatusHttpTest::deafWork).timeout(Duration.ofMillis(200));
                 case "undeclared" -> Mono.fromCallable(DirectCallStatusHttpTest::deafWork).subscribeOn(Schedulers.boundedElastic());
                 case "fail" -> Mono.error(new IllegalStateException("handler failed"));
                 default -> Mono.just("ok");
@@ -160,8 +160,8 @@ class DirectCallStatusHttpTest {
                 case "short" -> Flux.just("a", "b");
                 case "breaks" -> Flux.just("a").concatWith(Mono.delay(Duration.ofMillis(100)).then(Mono.error(new IllegalStateException("broke"))));
                 // blocking work inside a stream: its end is seen, whatever else the stream says
-                case "blocking" -> DirectCalls.endsOnCancel(DirectCalls.blocking(DirectCallStatusHttpTest::deafWork).flux());
-                default -> DirectCalls.endsOnCancel(Flux.interval(Duration.ofMillis(20)).map(String::valueOf).doOnSubscribe(s -> started.countDown()));
+                case "blocking" -> WorkerCalls.endsOnCancel(WorkerCalls.blocking(DirectCallStatusHttpTest::deafWork).flux());
+                default -> WorkerCalls.endsOnCancel(Flux.interval(Duration.ofMillis(20)).map(String::valueOf).doOnSubscribe(s -> started.countDown()));
             };
         }
     }

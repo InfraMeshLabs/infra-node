@@ -7,6 +7,7 @@ import com.inframesh.node.dto.worker.WorkerRequest;
 import com.inframesh.node.enums.NodeMessageType;
 import com.inframesh.node.enums.NodeRequestOutcome;
 import com.inframesh.node.monitor.ActiveRequestCounter;
+import com.inframesh.node.worker.TrackedCall;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -30,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  * A CANCEL for a request that has not started yet stops it from starting; for a running one it
  * interrupts the handler's thread. Either way the request leaves the registry, the active count
  * and sends its single final message only when the handler call has actually returned (or never
- * started) - not when the cancel was requested. A handler that ignores the interrupt therefore
+ * started) and the work it described with {@code WorkerCalls} has ended - not when the cancel was requested. A handler that ignores the interrupt therefore
  * stays tracked and counted until it returns. A cancelled request ends with
  * {@code ERROR(}{@link NodeError#CANCELLED}{@code )}, never a RESPONSE, even if the handler returns a result.
  *
@@ -88,6 +89,9 @@ final class OutboundRequestRegistry {
             log.warn("Received REQUEST for an already active request, ignoring. requestId={}", envelope.requestId());
             return;
         }
+        if (inference) {
+            connection.requestStarted();
+        }
 
         try {
             executor.execute(request::run);
@@ -132,6 +136,8 @@ final class OutboundRequestRegistry {
         // Arrival on the listener thread - the deadline budget counts from here, queueing included.
         private final long receivedNanos = System.nanoTime();
         private volatile ScheduledFuture<?> deadlineTask;
+        // Console always waits for the end of a cancelled request (ERROR(CANCELLED)) - nothing to mark, unlike a stream.
+        private final TrackedCall call = new TrackedCall(() -> { });
 
         private ActiveRequest(Key key, JsonNode payload) {
             this.key = key;
@@ -201,19 +207,28 @@ final class OutboundRequestRegistry {
                 cancelled = cancelRequested;
             }
             Thread.interrupted(); // clear an interrupt the handler did not consume
+            if (cancelled) {
+                // Its client is gone, so the end is reported only once the work the handler described (WorkerCalls) has ended too: a
+                // .block() returns at the interrupt, blocking work behind it may not.
+                call.over(true, known -> {
+                    if (counted) {
+                        activeRequestCounter.decrement();
+                    }
+                    log.info("Cancelled outbound request ended, requestId={}", key.requestId);
+                    finish(cancelledEnvelope());
+                });
+                return;
+            }
             if (counted) {
                 activeRequestCounter.decrement();
             }
-            if (cancelled) {
-                log.info("Cancelled outbound request ended, requestId={}", key.requestId);
-                outcome = cancelledEnvelope();
-            }
+            // Answered at once, whatever still runs - the client waits for it.
             if (outcome != null) {
                 finish(outcome);
             } else {
                 activeRequests.remove(key, this);
                 if (inference) {
-                    connection.requestEnded(key.webSocket, key.requestId, NodeRequestOutcome.FAILED);
+                    connection.requestEnded(key.webSocket, key.requestId, NodeRequestOutcome.FAILED, false);
                 }
             }
         }
@@ -229,7 +244,7 @@ final class OutboundRequestRegistry {
 
         @SuppressWarnings("unchecked")
         private Object handle(Object request) {
-            return ((NodeRequestHandler<Object, ?>) handler).handle(request);
+            return call.handle(() -> ((NodeRequestHandler<Object, ?>) handler).handle(request));
         }
 
         private NodeEnvelope<?> failure(RuntimeException e) {

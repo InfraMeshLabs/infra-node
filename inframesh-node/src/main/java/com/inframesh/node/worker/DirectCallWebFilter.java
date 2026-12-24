@@ -19,7 +19,7 @@ import reactor.core.publisher.SignalType;
 /**
  * WebFlux side of {@link DirectCallServletFilter}. A call has ended when its response completed or failed. When it was cancelled
  * or its body cut off instead (the caller is gone), nothing here shows whether the work behind it stopped - blocking work, work on a thread of its own and
- * a shared (hot) publisher go on. The end is then known only for a handler that says so with {@link DirectCalls}; otherwise the call is
+ * a shared (hot) publisher go on. The end is then known only for a handler that says so with {@link WorkerCalls}; otherwise the call is
  * forgotten.
  */
 public class DirectCallWebFilter implements WebFilter, Ordered {
@@ -46,7 +46,7 @@ public class DirectCallWebFilter implements WebFilter, Ordered {
             }
             TrackedResponse response = new TrackedResponse(exchange.getResponse());
             return chain.filter(exchange.mutate().response(response).build())
-                    .contextWrite(context -> context.put(DirectCalls.CONTEXT_KEY, call))
+                    .contextWrite(context -> context.put(WorkerCalls.CONTEXT_KEY, call.work))
                     .doFinally(signal -> {
                         if (signal == SignalType.CANCEL || response.bodyCutOff) {
                             call.cancelled();

@@ -111,7 +111,7 @@ public enum NodeCapability {
      * {@link com.inframesh.node.controller.NodeEndpoints#CALL_STATUS} for one call, so that a Console taking over from a killed one can
      * release the capacity of calls that are really over instead of waiting for its lease to expire. Declaring it makes the SDK do all
      * of it, with one addition for a WebFlux Worker whose invoke handler blocks: run that work through
-     * {@link com.inframesh.node.worker.DirectCalls#blocking}. It is about the handler, not a promise that an external runtime stopped.
+     * {@link com.inframesh.node.worker.WorkerCalls#blocking}. It is about the handler, not a promise that an external runtime stopped.
      * Console sends the call headers only to a Worker reporting it. Not used over OUTBOUND, and means nothing on a Router (a routing
      * decision holds no capacity).
      */

@@ -49,6 +49,8 @@ final class FakeConsoleServer implements AutoCloseable {
     private volatile boolean frozen;
     /** Selects no WebSocket subprotocol, like a Console before 0.4.0. */
     volatile boolean olderConsole;
+    /** The one subprotocol selected otherwise. */
+    volatile String subprotocol = com.inframesh.node.dto.connection.NodeRequestsEnded.SUBPROTOCOL_V2;
     // AU-09: stops reading the socket at all (frames pile up in the TCP buffers until the sender blocks).
     private volatile boolean stopReading;
     // When set, every handshake is answered with this HTTP status (and Retry-After, if given) instead of 101.
@@ -130,7 +132,7 @@ final class FakeConsoleServer implements AutoCloseable {
                     + "Upgrade: websocket\r\n"
                     + "Connection: Upgrade\r\n"
                     + "Sec-WebSocket-Accept: " + accept + "\r\n"
-                    + (olderConsole ? "" : "Sec-WebSocket-Protocol: " + headers.get("Sec-WebSocket-Protocol") + "\r\n") + "\r\n";
+                    + (olderConsole ? "" : "Sec-WebSocket-Protocol: " + subprotocol + "\r\n") + "\r\n";
             out.write(response.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
