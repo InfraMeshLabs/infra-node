@@ -50,7 +50,8 @@ public final class DirectCalls {
      * {@code source} as it is, declaring that cancelling it ends the work behind it, so a cancelled DIRECT call counts as finished. True
      * for a non-blocking runtime call that the cancel closes, e.g. a {@code WebClient} response body. Do not use it for blocking work
      * (that is {@link #blocking}), for work on a thread of its own or for a shared (hot) publisher: those go on after the cancel.
-     * Outside a tracked DIRECT call it does nothing.
+     * It speaks for the whole call: other work the same handler starts must end with the cancel too or run in {@link #blocking}. It says
+     * nothing about whether the runtime itself stops computing once its connection is closed. Outside a tracked DIRECT call it does nothing.
      */
     public static <T> Flux<T> endsOnCancel(Flux<T> source) {
         return Flux.deferContextual(context -> {

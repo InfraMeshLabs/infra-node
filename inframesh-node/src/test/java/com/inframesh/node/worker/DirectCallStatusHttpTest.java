@@ -27,10 +27,14 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -147,8 +151,14 @@ class DirectCallStatusHttpTest {
                     deafWork();
                     sink.complete();
                 }));
+                case "own-thread-events" -> Flux.create(sink -> {
+                    CompletableFuture.runAsync(DirectCallStatusHttpTest::deafWork);
+                    Flux.interval(Duration.ofMillis(20)).subscribe(i -> sink.next("e" + i));
+                });
                 // others may still listen to it: this caller's cancel ends nothing
                 case "hot" -> HOT.map(String::valueOf).doOnSubscribe(s -> started.countDown());
+                case "short" -> Flux.just("a", "b");
+                case "breaks" -> Flux.just("a").concatWith(Mono.delay(Duration.ofMillis(100)).then(Mono.error(new IllegalStateException("broke"))));
                 // blocking work inside a stream: its end is seen, whatever else the stream says
                 case "blocking" -> DirectCalls.endsOnCancel(DirectCalls.blocking(DirectCallStatusHttpTest::deafWork).flux());
                 default -> DirectCalls.endsOnCancel(Flux.interval(Duration.ofMillis(20)).map(String::valueOf).doOnSubscribe(s -> started.countDown()));
@@ -288,6 +298,44 @@ class DirectCallStatusHttpTest {
         startThenDisconnect(NodeEndpoints.STREAM, id, "blocking");
         assertThat(status(id)).isEqualTo("RUNNING");
         release.countDown();
+        awaitStatus(id, "FINISHED");
+    }
+
+    /** The same once events flow: the server then ends the response with a completion, not a cancel, when the caller is gone. */
+    @ParameterizedTest
+    @CsvSource({"REACTIVE,own-thread-events,UNKNOWN", "REACTIVE,hot,UNKNOWN", "REACTIVE,x,FINISHED", "SERVLET,reactive,UNKNOWN", "SERVLET,emitter,UNKNOWN"})
+    void streamDroppedAfterItsFirstEvent(WebApplicationType type, String body, String expected) throws Exception {
+        start(type, "DIRECT_WORKER_CALL_STATUS");
+        String id = UUID.randomUUID().toString();
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("POST " + NodeEndpoints.STREAM + " HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: " + body.length()
+                    + "\r\n" + NodeApiKeyPolicy.API_KEY_HEADER + ": " + KEY + "\r\n" + NodeEndpoints.WORKER_CALL_ID_HEADER + ": " + id + "\r\n"
+                    + NodeEndpoints.WORKER_CALL_TOKEN_HEADER + ": " + TOKEN + "\r\n\r\n" + body).getBytes(StandardCharsets.US_ASCII));
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            String line = reader.readLine();
+            while (!line.startsWith("data:")) {
+                line = reader.readLine();
+                assertThat(line).isNotNull();
+            }
+            assertThat(status(id)).isEqualTo("RUNNING");
+        }
+        awaitStatus(id, expected);
+        Thread.sleep(300);
+        assertThat(status(id)).isEqualTo(expected);
+    }
+
+    /** A stream read to its end, or failing by itself, has ended. */
+    @ParameterizedTest
+    @CsvSource({"short", "breaks"})
+    void reactiveStreamThatEndsByItself_isFinished(String body) throws Exception {
+        start(WebApplicationType.REACTIVE, "DIRECT_WORKER_CALL_STATUS");
+        String id = UUID.randomUUID().toString();
+        try {
+            send(NodeEndpoints.STREAM, id, TOKEN, body);
+        } catch (java.io.IOException e) {
+            // "breaks": the response is cut off
+        }
         awaitStatus(id, "FINISHED");
     }
 

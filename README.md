@@ -697,6 +697,8 @@ The SDK then tracks invoke / stream calls (all versions) that carry Console's pe
   ```java
   return DirectCalls.endsOnCancel(chatClient.stream(request));
   ```
+
+  This speaks for the whole call, so any other work the handler starts must end with the cancel too, or run in `DirectCalls.blocking`.
 - `FINISHED` says nothing about an external runtime (Ollama, vLLM) that keeps computing after its client is gone.
 - A call id that runs or has run here is answered `409`. The token is kept only as a SHA-256 hash and never logged.
 - In memory only: at most 8,192 running calls (more are served untracked) and 1,024 ended ones for 10 minutes. After a Worker restart
@@ -1178,7 +1180,8 @@ ships as `0.1.15`. Changes:
 - **After a reconnect the node reports which inference requests of the lost connection have ended** (no result; new messages
   `REQUEST_ENDED` / `REQUEST_ENDED_ACK`, used only with a Console that supports them), so Console 0.4.0 returns their capacity at once
   instead of at lease expiry (about 5 minutes). Reported when your handler has returned - a handler that ignores its interrupt keeps
-  the slot until it does. OUTBOUND Workers only.
+  the slot until it does. A handler that waits with `Mono.block()` returns at the interrupt, and a cancelled stream ends at once, even if
+  the work behind them goes on: make that work stop with the cancel. OUTBOUND Workers only.
 - **DIRECT call status** (`DIRECT_WORKER_CALL_STATUS`, opt-in) - the same for DIRECT Workers: a Console that took over asks whether a
   call of the previous one is over ([DIRECT call status](#direct-call-status-since-0115)).
 - **An unanswered handshake no longer blocks reconnecting**: it is given up after `inframesh.node.outbound.response-timeout`.
