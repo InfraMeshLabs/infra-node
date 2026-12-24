@@ -1,6 +1,6 @@
 # InfraMesh Node Wire Protocol
 
-**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14; 2026-12-16: one optional diagnostic handshake header added within the [compatibility rules](#8-compatibility-rules) - §4.2; 2026-12-23: two approved, optional additions so that a Console can return the capacity of requests whose Console process died - the messages `REQUEST_ENDED` / `REQUEST_ENDED_ACK` with the WebSocket subprotocol that enables them, [§4.5.1](#451-reporting-ended-requests-after-a-reconnect), and the status of a DIRECT call with the capability `DIRECT_WORKER_CALL_STATUS`, [§3.6](#36-status-of-a-direct-call); 2026-12-24: approved, optional: a second subprotocol value under which a stream can say that it outlives a cancel, with existing messages only, [§4.5.2](#452-streams-that-outlive-a-cancel); a peer without them behaves as before). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
+**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14; 2026-12-16: one optional diagnostic handshake header added within the [compatibility rules](#8-compatibility-rules) - §4.2; 2026-12-23: two approved, optional additions so that a Console can return the capacity of requests whose Console process died - the messages `REQUEST_ENDED` / `REQUEST_ENDED_ACK` with the WebSocket subprotocol that enables them, [§4.5.1](#451-reporting-ended-requests-after-a-reconnect), and the status of a DIRECT call with the capability `DIRECT_WORKER_CALL_STATUS`, [§3.6](#36-status-of-a-direct-call); 2026-12-24: approved, optional: a second subprotocol value under which a stream can say that it outlives a cancel, with existing messages only, and an answer to every cancelled stream there, [§4.5.2](#452-streams-that-outlive-a-cancel); the optional field `declared` in the status of a DIRECT call, [§3.6](#36-status-of-a-direct-call); a peer without them behaves as before). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
 
 Each rule carries one of these labels:
 
@@ -109,10 +109,10 @@ All bodies are `application/json` (UTF-8) unless stated.
 
 ### 3.6 Status of a DIRECT call
 
-**[0.1.15 - unpublished / Console 0.4.0]** The Console holds one capacity slot per Worker call. When the Console process that sent a call is killed, the Console that takes over cannot know whether the Worker still runs it. A Worker that declares `DIRECT_WORKER_CALL_STATUS` can be asked:
+**[0.1.15 - unpublished / Console 0.4.0]** The Console holds one capacity slot per Worker call. When its client leaves or a deadline passes, or when the Console process that sent a call is killed, the Console cannot know whether the Worker still runs it. A Worker that declares `DIRECT_WORKER_CALL_STATUS` can be asked:
 
 - **On every invoke / stream call (v1 / v2 / v3)** to such a Worker the Console sends two headers: `X-Infra-Worker-Call-Id`, a new lower-case UUID per call, and `X-Infra-Worker-Call-Token`, a new random secret for this call only (Console: 32 random bytes, URL-safe Base64 without padding; a Worker accepts 32-128 characters of `A-Z a-z 0-9 _ -`). A call without valid headers is served as before and is not tracked. The Worker SHOULD keep only a hash of the token, and MUST NOT log it.
-- **`GET /api/v1/calls/{callId}`** with `X-Infra-Api-Key` (§3.1) and `X-Infra-Worker-Call-Token` answers `200 {"status":"RUNNING" | "FINISHED" | "UNKNOWN"}`. `400`: malformed id, or the token header is missing or malformed (it is never accepted as a query parameter). `401`: wrong or missing API key. A reader MUST ignore unknown fields.
+- **`GET /api/v1/calls/{callId}`** with `X-Infra-Api-Key` (§3.1) and `X-Infra-Worker-Call-Token` answers `200 {"status":"RUNNING" | "FINISHED" | "UNKNOWN", "declared": true | false}`; `declared` is optional and left out when there is nothing certain to say. `400`: malformed id, or the token header is missing or malformed (it is never accepted as a query parameter). `401`: wrong or missing API key. A reader MUST ignore unknown fields.
 
 | `status` | Meaning |
 |---|---|
@@ -120,7 +120,13 @@ All bodies are `application/json` (UTF-8) unless stated.
 | `FINISHED` | The handler has ended - returned, failed, or its response completed - and does not run again. Not proof that an external runtime stopped computing. |
 | `UNKNOWN` | Everything else: never seen here, another token, forgotten (age, limit, Worker restart), or the end could not be observed. The answer does not say which. |
 
-- `UNKNOWN` is **not** an end. The Console releases a slot only on `FINISHED`, and only if the slot still carries the token it asked with; otherwise the slot returns when its lease ends (default 5 minutes).
+- **`declared`** says whether the handler told the SDK when its work ends (`WorkerCalls`):
+  - `true`: it did. Only seen with `RUNNING`.
+  - `false`, only with `UNKNOWN`: this very call - id and token verified - was cancelled or cut off here, and it is **certain** that its handler declared nothing. Nobody will ever see the end of its work.
+  - missing: not known, or not relevant. A reader MUST NOT read a missing field as `false`. A Worker MUST NOT answer `false` while the handler may still declare something, nor for a call it does not know: never seen, another token, forgotten by age or limit, not tracked because of the running limit, or a restarted Worker.
+- `UNKNOWN` is **not** an end. The Console releases a slot only if the slot still carries the token it asked with, and:
+  - **while it runs itself** and the client left, a deadline passed or the connection broke after the call was sent: on `FINISHED`, and on `UNKNOWN` with `declared: false` (a handler that declares nothing keeps the behaviour of earlier versions: its slot is free when its client is gone). On everything else - `RUNNING`, any other `UNKNOWN`, `4xx` / `5xx`, no answer - it keeps the slot and asks again (after 50 ms, growing to 1 s; 5 s for a Worker that does not answer), for at most the lease time (default 5 minutes);
+  - **for calls a previous Console left**: on `FINISHED` only; otherwise the slot returns when its lease ends.
 - A Worker MUST NOT answer `FINISHED` merely because the caller disconnected or a cancel was asked for.
 - The same call id again, while it is remembered as running or ended, is answered `409` without running the handler.
 - It answers about one call whose id and token the caller already has. There is no list of calls, no cancel and no way to force a slot free.
@@ -130,7 +136,7 @@ The Java SDK tracks calls on Spring MVC and WebFlux once the application lists t
 | Handler | Ended when |
 |---|---|
 | MVC, synchronous | it returns - also when the caller is long gone |
-| MVC, asynchronous (reactive type, `DeferredResult`, `SseEmitter`) | the response completed. Timeout or a failed response: `UNKNOWN` |
+| MVC, asynchronous (reactive type, `DeferredResult`, `SseEmitter`) | the response completed. Timeout or a failed response: `UNKNOWN`, unless a returned reactive type declares its work as below |
 | WebFlux stream | the stream completed or failed. Cancelled, or cut off because the caller disconnected: `UNKNOWN`, unless the handler declares with `WorkerCalls.endsOnCancel(...)` that a cancel ends its work, or runs that work in `WorkerCalls.blocking(...)` |
 | WebFlux invoke | the response completed or failed. Cancelled: `UNKNOWN`, unless the blocking work runs in `WorkerCalls.blocking(...)` - then when that work has returned |
 
@@ -266,9 +272,10 @@ The Java SDK keeps, in memory and per connection object, the `requestId`, the ou
 1. While the stream runs, the Node sends one `HEARTBEAT` whose `requestId` is the stream's id: **the mark**. It means "if you cancel this stream, I will tell you when its work is over".
 2. If the stream ends normally (`STREAM_COMPLETE`, `STREAM_ERROR`), nothing else happens: that message frees the slot, as before.
 3. If it is cancelled, the Node sends `REQUEST_ENDED` (§4.5.1) for it **on the same connection** once its work is over, and the Console frees the slot then. If the connection is lost in between, the report follows after the reconnect, as in §4.5.1.
+4. **Every cancelled stream is answered**, marked or not, because a `CANCEL` can cross a mark on the way: with `REQUEST_ENDED` once nothing declared is left - at once for a stream that declared nothing or that had not started - or with a mark first, if the handler call has not returned its stream yet and may still declare something. A stream whose own `STREAM_COMPLETE` / `STREAM_ERROR` crossed the `CANCEL` has ended with that message.
 
 - **Negotiation**: the Node offers `inframesh.request-ended.v2, inframesh.request-ended.v1`; the Console selects one. v2 includes everything of v1. Where v1 or nothing was selected a Node MUST NOT send a mark, and streams behave as before.
-- **Only marked streams are held.** A stream without a mark is freed when its client leaves, as with every earlier SDK. A mark for an unknown stream, or one of another Node or connection, is only a heartbeat. A mark that arrives after the client has left comes too late: the slot is already free.
+- **Only marked streams are held.** For a stream without a mark the Console waits for the answer of rule 4, at most about 1 second, and then frees the slot, as with every earlier SDK. A mark that arrives within that time keeps the same slot; a later one - a slower network, a Node that was disconnected - comes too late, and the declared work can run beyond its slot. A mark for an unknown stream, or one of another Node, is only a heartbeat. Where v1 or nothing was selected the slot is free when the client leaves.
 - **The client is never kept waiting**: only the slot is held. Without a report it returns after the Console's grace period (default 300 s) - also when the Worker process was killed, so a Node should mark only streams whose end it will know.
 - **Non-streaming requests need no mark**: their final `RESPONSE` or `ERROR` is the report. After a `CANCEL` it MUST NOT be sent before the work is over (§4.7).
 
@@ -294,7 +301,7 @@ The Java SDK also sends WebSocket pings and reconnects if it receives nothing at
 
 **[CURRENT]** The Console sends `CANCEL` (once) when it stops waiting: timeout, deadline, client cancellation of a stream, or a broken stream sequence. A Node SHOULD stop the work. `CANCEL` is idempotent and a `CANCEL` for an unknown or finished `requestId` MUST be ignored. Replies after `CANCEL`:
 - non-streaming: the Java SDK answers `ERROR` with code `CANCELLED` once the handler, and the work it declared (§4.5.2), has actually stopped; the Console uses that only to know the Worker finished;
-- streaming: the Java SDK sends nothing further, except the report of a marked stream (§4.5.2).
+- streaming: the Java SDK sends nothing further, except the answer of §4.5.2 where `inframesh.request-ended.v2` was selected.
 
 ### 4.8 Closing and reconnecting
 

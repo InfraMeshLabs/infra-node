@@ -666,9 +666,9 @@ infra:
 
 ### DIRECT call status (since `0.1.15`)
 
-Console holds one capacity slot per call it sends to a Worker. If the Console process is killed, the Console that takes over has to
-wait for the slot's lease (5 minutes by default) - unless it can ask the Worker whether the call is over. Opt in by declaring the
-capability:
+Console holds one capacity slot per call it sends to a Worker. When the client leaves or a deadline passes, Console frees the slot although
+your handler may still work; when the Console process is killed, the next one has to wait for the slot's lease (5 minutes by default) -
+unless it can ask the Worker whether the call is over. Opt in by declaring the capability:
 
 ```yaml
 infra:
@@ -678,7 +678,9 @@ infra:
 ```
 
 The SDK then tracks invoke / stream calls (all versions) that carry Console's per-call id and token, and answers
-`GET /api/v1/calls/{callId}` with `RUNNING`, `FINISHED` or `UNKNOWN`. Without the capability nothing is registered.
+`GET /api/v1/calls/{callId}` with `RUNNING`, `FINISHED` or `UNKNOWN`. Without the capability nothing is registered. With `UNKNOWN` the answer
+also carries `"declared": false` when it is certain that this very call was cancelled and its handler declared nothing
+([below](#work-that-outlives-a-cancel-since-0115)); in every other case the field is missing, which does not mean `false`.
 
 - **A call is `FINISHED` when your handler has ended**, so declare the capability only if your handlers end when their work does. A
   synchronous MVC handler needs nothing else. A **WebFlux invoke** that does blocking work must run it through
@@ -703,6 +705,8 @@ The SDK then tracks invoke / stream calls (all versions) that carry Console's pe
 - A call id that runs or has run here is answered `409`. The token is kept only as a SHA-256 hash and never logged.
 - In memory only: at most 8,192 running calls (more are served untracked) and 1,024 ended ones for 10 minutes. After a Worker restart
   every answer is `UNKNOWN`, and the slot returns when its lease ends.
+- **A Worker process that is killed** takes its answers with it: the slots of calls that were running return only after the lease
+  (5 minutes), declared or not. A normal shutdown lets running calls finish first.
 
 Contract: [wire-protocol.md §3.6](docs/wire-protocol.md#36-status-of-a-direct-call).
 
@@ -714,14 +718,26 @@ work is really over. One declaration serves both transports:
 
 | | OUTBOUND | DIRECT |
 |---|---|---|
-| Declared (`WorkerCalls.blocking` / `endsOnCancel`) | Console keeps the slot until the declared work has ended | known to the call status above: used after a Console failure only |
+| Declared (`WorkerCalls.blocking` / `endsOnCancel`) | Console keeps the slot until the declared work has ended | Console 0.4.0 asks the call status above and keeps the slot until the declared work has ended (needs the capability) |
 | Not declared, stream | slot free when the client leaves, as before | as before |
 | Not declared, invoke | slot kept until the handler returns, as before | as before |
 
 - The client's answer is never delayed. Only the slot is.
 - Needs Console 0.4.0 (WebSocket subprotocol `inframesh.request-ended.v2`). With an older Console nothing changes for streams.
-- Declare inside the handler call, or in the stream it returns: work that starts after your handler has answered by itself (for example
-  after `.timeout(...)`) is not waited for, and neither is work on a thread the SDK cannot connect to the call.
+- Works in WebFlux and Spring MVC handlers that return a reactive type, and in OUTBOUND handlers.
+- **Where to declare.** The SDK finds the call through the Reactor `Context` of the subscription (or the thread of the handler call), so the
+  declaration has to be part of the pipeline your handler returns, or be made on the handler's thread:
+
+  | Your handler | Tracked |
+  |---|---|
+  | `WorkerCalls` anywhere in the returned `Mono` / `Flux`: behind `subscribeOn`, `publishOn`, `flatMap`, `defer`, `retry`, `merge`, nested | yes, until the last declared piece has ended |
+  | one declared source subscribed several times in the same call | yes, until the last subscription has ended |
+  | clean-up that a cancelled source runs in its own `doFinally` / `doOnCancel` **before** it passes the signal on | yes |
+  | clean-up started asynchronously by a cancel; work after your handler has answered by itself, for example after `.timeout(...)` | no |
+  | a thread, executor or `subscribe()` of your own, even if it calls `WorkerCalls` | no - the SDK cannot connect it to the call |
+  | a hot or shared source (`share()`, `publish()`) wrapped in `endsOnCancel` | **do not**: the cancel ends this subscription, not the source. That is a wrong declaration |
+
+  The SDK does not follow threads or external runtimes by itself. What you do not declare is treated as over when the client is gone.
 - A Worker process that is killed cannot report. The slots of its declared streams then return after Console's grace period (default
   300 s), as those of an invoke always did. A normal shutdown reports for up to 1 second before it closes the connection.
 - It is about your handler. An external runtime that keeps computing after its connection is closed is not covered.
@@ -1175,6 +1191,9 @@ ships as `0.1.15`. Changes:
   ToolChoice, Boolean)`. Code using them must switch to another constructor (for example the canonical one) and be recompiled;
   an application compiled against `0.1.14` that calls them fails at runtime with `NoSuchMethodError`. Every other constructor,
   every record component and the JSON on the wire are unchanged.
+- The bean method `OutboundNodeConnectionAutoConfiguration.outboundNodeConnection(...)` takes more arguments than in `0.1.14`. It is
+  called by Spring, not an API: an application that uses the starter, sets properties or defines its own `OutboundNodeConnection` bean
+  needs no change. Only code that calls or overrides this method itself has to define its own bean instead.
 - Unknown values in three reply / status fields are read as `null` instead of failing the message: `finishReason`
   (`ChatResponse`, `ChatStreamResponse`), `status` (`NodeHealthResponse` - `null` is never `UP`) and `executionLocation`
   (`ModelInfo` - `null` is "unknown, not local"). Fields that decide what a request does or who may do it - `role`,
