@@ -177,10 +177,10 @@ class OutboundRequestCancellationTest {
     void deadline_notReached_respondsNormally_andWithoutTheFieldNothingChanges() throws Exception {
         connect(NodeRequestHandler.of(WorkerRequest.class, request -> "ok:" + request.timeoutMillis()));
 
+        // One at a time: two running requests may answer in either order, and awaitFinal drops the frames of other requests.
         server.sendTextFrame(workerFrame("fast", 5_000L));
-        server.sendTextFrame(workerFrame("legacy", null));
-
         JsonNode fast = awaitFinal("fast");
+        server.sendTextFrame(workerFrame("legacy", null));
         JsonNode legacy = awaitFinal("legacy");
         assertThat(fast.get("type").asString()).isEqualTo("RESPONSE");
         assertThat(fast.get("payload").asString()).isEqualTo("ok:5000");
