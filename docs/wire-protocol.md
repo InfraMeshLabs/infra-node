@@ -1,6 +1,6 @@
 # InfraMesh Node Wire Protocol
 
-**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14; 2026-12-16: one optional diagnostic handshake header added within the [compatibility rules](#8-compatibility-rules) - §4.2; 2026-12-23: two approved, optional additions so that a Console can return the capacity of requests whose Console process died - the messages `REQUEST_ENDED` / `REQUEST_ENDED_ACK` with the WebSocket subprotocol that enables them, [§4.5.1](#451-reporting-ended-requests-after-a-reconnect), and the status of a DIRECT call with the capability `DIRECT_WORKER_CALL_STATUS`, [§3.6](#36-status-of-a-direct-call); 2026-12-24: approved, optional: a second subprotocol value under which a stream can say that it outlives a cancel, with existing messages only, and an answer to every cancelled stream there, [§4.5.2](#452-streams-that-outlive-a-cancel); the optional field `declared` in the status of a DIRECT call, [§3.6](#36-status-of-a-direct-call); a peer without them behaves as before). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
+**Status: FROZEN - SDK 1.0 wire contract** (content frozen 2026-12-14; reviewed against the code 2026-12-14; 2026-12-16: one optional diagnostic handshake header added within the [compatibility rules](#8-compatibility-rules) - §4.2; 2026-12-23: two approved, optional additions so that a Console can return the capacity of requests whose Console process died - the messages `REQUEST_ENDED` / `REQUEST_ENDED_ACK` with the WebSocket subprotocol that enables them, [§4.5.1](#451-reporting-ended-requests-after-a-reconnect), and the status of a DIRECT call with the capability `DIRECT_WORKER_CALL_STATUS`, [§3.6](#36-status-of-a-direct-call); 2026-12-24: approved, optional: a second subprotocol value under which a stream can say that it outlives a cancel, with existing messages only, and an answer to every cancelled stream there, [§4.5.2](#452-streams-that-outlive-a-cancel); the optional field `declared` in the status of a DIRECT call, [§3.6](#36-status-of-a-direct-call); 2026-12-27: approved, optional: the messages `REQUEST_STATUS` / `REQUEST_STATUS_REPORT` with the capability `OUTBOUND_WORKER_REQUEST_STATUS`, by which a Console asks whether a request still runs, [§4.5.3](#453-asking-whether-requests-still-run); a peer without them behaves as before). This document describes how an InfraMesh Console talks to Nodes (Workers and Routers) on the wire, so a Node can be written without the Java SDK. The content was checked against the current Console and the Java SDK `0.1.15`. Within wire protocol v1 / SDK `1.x` it changes only as allowed by [Compatibility rules](#8-compatibility-rules). Freezing the content is not a release: the SDK 1.0 artifacts have not been published or verified yet, and labels below such as **[CURRENT]** still describe the released `0.1.14` and the unpublished `0.1.15`. The Java API compatibility policy is in the [README](../README.md#compatibility-policy-1x-contract-frozen).
 
 Each rule carries one of these labels:
 
@@ -125,8 +125,8 @@ All bodies are `application/json` (UTF-8) unless stated.
   - `false`, only with `UNKNOWN`: this very call - id and token verified - was cancelled or cut off here, and it is **certain** that its handler declared nothing. Nobody will ever see the end of its work.
   - missing: not known, or not relevant. A reader MUST NOT read a missing field as `false`. A Worker MUST NOT answer `false` while the handler may still declare something, nor for a call it does not know: never seen, another token, forgotten by age or limit, not tracked because of the running limit, or a restarted Worker.
 - `UNKNOWN` is **not** an end. The Console releases a slot only if the slot still carries the token it asked with, and:
-  - **while it runs itself** and the client left, a deadline passed or the connection broke after the call was sent: on `FINISHED`, and on `UNKNOWN` with `declared: false` (a handler that declares nothing keeps the behaviour of earlier versions: its slot is free when its client is gone). On everything else - `RUNNING`, any other `UNKNOWN`, `4xx` / `5xx`, no answer - it keeps the slot and asks again (after 50 ms, growing to 1 s; 5 s for a Worker that does not answer), for at most the lease time (default 5 minutes);
-  - **for calls a previous Console left**: on `FINISHED` only; otherwise the slot returns when its lease ends.
+  - **while it runs itself** and the client left, a deadline passed or the connection broke after the call was sent: on `FINISHED`, and on `UNKNOWN` with `declared: false` (a handler that declares nothing keeps the behaviour of earlier versions: its slot is free when its client is gone). On everything else - `RUNNING`, any other `UNKNOWN`, `4xx` / `5xx`, no answer - it keeps the slot and asks again (after 50 ms, growing to 1 s; 5 s for a Worker that does not answer). `RUNNING` with `declared: true` extends the lease, counted from the time of the question, as often as it is confirmed - there is no upper limit while the work runs. Without such a confirmation nothing extends it, and the slot returns when the lease ends (default 5 minutes after it was last extended);
+  - **for calls a previous Console left**: on `FINISHED` only; `RUNNING` with `declared: true` extends the lease as above; otherwise the slot returns when its lease ends.
 - A Worker MUST NOT answer `FINISHED` merely because the caller disconnected or a cancel was asked for.
 - The same call id again, while it is remembered as running or ended, is answered `409` without running the handler.
 - It answers about one call whose id and token the caller already has. There is no list of calls, no cancel and no way to force a slot free.
@@ -187,6 +187,8 @@ Every message, in both directions, is one WebSocket **text** message holding one
 | `CANCEL` | Console → Node | the request to stop | `null` | §4.7 |
 | `REQUEST_ENDED` | Node → Console | `null` | `{"requests":[{"requestId": ..., "outcome": ...}]}` | Requests of an earlier connection, or marked streams, are over; only where the subprotocol was selected (§4.5.1, §4.5.2) |
 | `REQUEST_ENDED_ACK` | Console → Node | `null` | `{"requestIds":[...]}` | Their slots are settled (§4.5.1) |
+| `REQUEST_STATUS` | Console → Node | `null` | `{"requestIds":[...]}` | Do these still run? Only to a Node that declared the capability (§4.5.3) |
+| `REQUEST_STATUS_REPORT` | Node → Console | `null` | `{"queryId": ..., "requests":[{"requestId": ..., "status": ..., "declared": ...}]}` | The answer (§4.5.3) |
 | `CONNECT`, `CONNECT_ACK`, `HEARTBEAT_ACK` | - | - | - | **Defined in the Java enum but never sent by anyone.** Treat as reserved; do not send them. |
 
 There is no Router streaming: a Router only ever receives `REQUEST`.
@@ -276,10 +278,35 @@ The Java SDK keeps, in memory and per connection object, the `requestId`, the ou
 
 - **Negotiation**: the Node offers `inframesh.request-ended.v2, inframesh.request-ended.v1`; the Console selects one. v2 includes everything of v1. Where v1 or nothing was selected a Node MUST NOT send a mark, and streams behave as before.
 - **The slot is held until the answer.** A missing answer does not mean that the work is over, so the Console keeps the slot of a cancelled stream, marked or not, until rule 4 is satisfied: a mark keeps the same slot, `REQUEST_ENDED` frees it, however late they arrive and also after a reconnect. For a stream that declared nothing this is normally one round trip. A Node that offers v2 therefore MUST answer every cancelled stream; one that cannot offers v1 only. A mark for an unknown stream, or one of another Node, is only a heartbeat. Where v1 or nothing was selected the slot is free when the client leaves.
-- **The client is never kept waiting**: only the slot is held. Without a report it returns after the Console's grace period (default 300 s). That includes every stream, marked or not, of a Worker process that was killed. A Node should mark only streams whose end it will know.
+- **The client is never kept waiting**: only the slot is held. Without a report it returns after the Console's grace period (default 300 s), counted again from every confirmation that the work still runs (§4.5.3). That includes every stream, marked or not, of a Worker process that was killed. A Node should mark only streams whose end it will know.
 - **Non-streaming requests need no mark**: their final `RESPONSE` or `ERROR` is the report. After a `CANCEL` it MUST NOT be sent before the work is over (§4.7).
 
 The Java SDK marks a stream when its handler uses `WorkerCalls.blocking(...)` or `WorkerCalls.endsOnCancel(...)`. When it is stopped normally, it cancels what runs and waits up to 1 second to report the ends (`REQUEST_ENDED`, for invokes too, wherever §4.5.1 is enabled) before it closes the connection.
+
+#### 4.5.3 Asking whether requests still run
+
+**[0.1.15 - unpublished / Console 0.4.0]** After its client has gone, a request can run longer than the lease of its slot (default 300 s). A report (§4.5.1, §4.5.2) says that work has ended; its absence says nothing. The Console may therefore ask, on the Node's current connection:
+
+```json
+{"messageId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","type":"REQUEST_STATUS","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-27T04:00:00.123Z","requestId":null,"payload":{"requestIds":["22222222-2222-4222-8222-222222222222"]}}
+```
+
+and the Node answers on the same connection:
+
+```json
+{"messageId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","type":"REQUEST_STATUS_REPORT","nodeId":"00000000-0000-4000-8000-000000000001","timestamp":"2026-12-27T04:00:00.125Z","requestId":null,"payload":{"queryId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","requests":[{"requestId":"22222222-2222-4222-8222-222222222222","status":"RUNNING","declared":true}]}}
+```
+
+- **Both sides must support it.** The Console sends `REQUEST_STATUS` only on a connection whose Health lists the capability `OUTBOUND_WORKER_REQUEST_STATUS` (§6.1). A Node that does not declare it is never asked and its slots end as before. A Console that does not know the capability ignores it (§6.1) and never asks; a Node MUST NOT send `REQUEST_STATUS_REPORT` unasked. This does not depend on the WebSocket subprotocol and changes nothing in §4.5.1 and §4.5.2: a Node still sends `REQUEST_ENDED` when work ends.
+- **`status`** has the meaning of §3.6, for each `requestId`, at the moment the question is read:
+  - `RUNNING`: this process took the request and its work is not over. A `CANCEL`, a lost connection or a stop request does not change that. `declared: true` is added only when the handler described its work (`WorkerCalls`), so that the Node will see its end; it is left out otherwise.
+  - `FINISHED`: over - exactly what `REQUEST_ENDED` would say, no more. Never because a cancel was received.
+  - `UNKNOWN`: everything else - never seen here, forgotten, or an earlier process. It never means "over". A reader treats an unknown value the same way.
+- **`queryId`** is the `messageId` of the question. The Console uses only the answer to its latest question about that Node, only for the ids it asked about, and only within a short time after asking (10 s with the default settings): a late or repeated answer has no effect.
+- **What the Console does**: `RUNNING` with `declared: true` extends the lease of that slot, counted from the time of the question. `RUNNING` without it (the handler call has not returned) extends it only until the Console's fixed limit for a request whose client has gone (default 300 s), as before. `FINISHED` releases it like `REQUEST_ENDED` (no acknowledgement is sent). Anything else, or no answer, changes nothing: the lease ends by itself. A slot that is already gone is never created again. The total number of running requests in Health (§5.7) is never used for this.
+- **Load**: the Console asks only while it holds slots of requests whose client has gone, one round per Node every 30 s by default, at most 256 ids per message. A Node MAY ignore ids beyond 256, and SHOULD answer without blocking and without a thread per request.
+
+The Java SDK declares the capability by itself when it serves inference (`WorkerRequest` handlers) over OUTBOUND, and answers from the requests it already tracks; there is nothing to configure.
 
 ### 4.6 Liveness and health
 
@@ -316,7 +343,7 @@ The Java SDK also sends WebSocket pings and reconnects if it receives nothing at
 | `4003` | Console | Credential expired |
 | `4004` | Console | This Console is not (or no longer) the active instance - reconnect, a load balancer may route to the active one |
 
-When a connection closes, every request still waiting on it fails on the Console (`WORKER_CONNECTION_FAILED`); streams are not retried. The Console keeps the Worker's capacity for a non-streaming request whose reply never arrived, and for a marked stream (§4.5.2), until the Worker reports the end (a late `RESPONSE` / `ERROR`, or the report of §4.5.1 after a reconnect) or a grace period expires (Console-internal policy, default 300 s).
+When a connection closes, every request still waiting on it fails on the Console (`WORKER_CONNECTION_FAILED`); streams are not retried. The Console keeps the Worker's capacity for a non-streaming request whose reply never arrived, and for a marked stream (§4.5.2), until the Worker reports the end (a late `RESPONSE` / `ERROR`, or the report of §4.5.1 after a reconnect) or a grace period without a confirmation that it still runs (§4.5.3) expires (Console-internal policy, default 300 s).
 
 **[CURRENT, up to 0.1.14]** The Java SDK reconnects after any close, with random backoff between 1 s and min(1 s × 2ⁿ, 30 s), resetting after a successful connect. It does not distinguish close codes (it also retries after `401` / `4002` / `4003`).
 
@@ -495,6 +522,7 @@ Declared in Health `capabilities` (both modes). **Unknown names are ignored by t
 | `ROUTING_RESPONSE_SCHEMA_SENSITIVITY` | Router wants `responseFormat` to judge sensitivity |
 | `DIRECT_ROUTE_CANCEL` | Router serves `/api/v1/route/cancel` (§3.5) |
 | `DIRECT_WORKER_CALL_STATUS` | Worker tracks DIRECT calls and serves `GET /api/v1/calls/{callId}` (§3.6). DIRECT only |
+| `OUTBOUND_WORKER_REQUEST_STATUS` | Worker answers `REQUEST_STATUS` (§4.5.3). OUTBOUND only |
 
 ### 6.2 Capability revision
 

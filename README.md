@@ -720,6 +720,7 @@ work is really over. One declaration serves both transports:
 | | OUTBOUND | DIRECT |
 |---|---|---|
 | Declared (`WorkerCalls.blocking` / `endsOnCancel`) | Console keeps the slot until the declared work has ended | Console 0.4.0 asks the call status above and keeps the slot until the declared work has ended (needs the capability) |
+| Declared work that runs longer than the slot's lease (5 minutes) | Console asks this node every 30 s and keeps the slot while the work runs; nothing to configure (`OUTBOUND_WORKER_REQUEST_STATUS` is reported by the SDK) | the same through the call status |
 | Not declared, stream | slot free as soon as the SDK has answered the cancel - normally one round trip | as before |
 | Not declared, invoke | slot kept until the handler returns, as before | as before |
 
@@ -743,7 +744,7 @@ work is really over. One declaration serves both transports:
   cannot know which - then return after Console's grace period (default 300 s), as those of an invoke always did. A normal shutdown reports for up to 1 second before it closes the connection.
 - It is about your handler. An external runtime that keeps computing after its connection is closed is not covered.
 
-Contract: [wire-protocol.md §4.5.2](docs/wire-protocol.md#452-streams-that-outlive-a-cancel).
+Contract: [wire-protocol.md §4.5.2](docs/wire-protocol.md#452-streams-that-outlive-a-cancel) and [§4.5.3](docs/wire-protocol.md#453-asking-whether-requests-still-run).
 
 ### Request deadline (since `0.1.15`)
 
@@ -1224,6 +1225,9 @@ ships as `0.1.15`. Changes:
   instead of at lease expiry (about 5 minutes). Reported when your handler has returned - a handler that ignores its interrupt keeps
   the slot until it does. A handler that waits with `Mono.block()` returns at the interrupt, and a cancelled stream ends at once, even if
   the work behind them goes on: make that work stop with the cancel. OUTBOUND Workers only.
+- **Console can ask whether an OUTBOUND request still runs** (`REQUEST_STATUS` / `REQUEST_STATUS_REPORT`, capability
+  `OUTBOUND_WORKER_REQUEST_STATUS`, reported by the SDK itself), so that declared work ([below](#work-that-outlives-a-cancel-since-0115)) keeps
+  its slot for as long as it really runs instead of at most 5 minutes after the client has gone.
 - **DIRECT call status** (`DIRECT_WORKER_CALL_STATUS`, opt-in) - the same for DIRECT Workers: a Console that took over asks whether a
   call of the previous one is over ([DIRECT call status](#direct-call-status-since-0115)).
 - **An unanswered handshake no longer blocks reconnecting**: it is given up after `inframesh.node.outbound.response-timeout`.
@@ -1237,7 +1241,8 @@ ships as `0.1.15`. Changes:
 - A plaintext `console-url` to a non-loopback host logs one WARN at start ([TLS](#tls-for-the-outbound-connection-since-0115)) -
   behavior and settings are unchanged.
 - **SDK version in the handshake** - optional diagnostic header `X-Infra-Node-Sdk-Version`; Console only logs it.
-- Wire format, message types, capability names, error codes and `capabilityRevision` (2) are unchanged (`timeoutMillis` is an
+- The wire protocol version (v1), the existing messages, error codes and `capabilityRevision` (2) are unchanged; the new message types and
+  capability names above are optional and used only when both sides know them (`timeoutMillis` is an
   added optional field, `X-Infra-Node-Sdk-Version` an added optional handshake header).
 
 ### Compatibility policy (`1.x`, contract frozen)
