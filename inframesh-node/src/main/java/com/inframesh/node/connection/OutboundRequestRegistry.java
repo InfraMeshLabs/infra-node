@@ -90,7 +90,7 @@ final class OutboundRequestRegistry {
             return;
         }
         if (inference) {
-            connection.requestStarted();
+            connection.requestStarted(envelope.requestId(), request.call);
         }
 
         try {
@@ -228,7 +228,7 @@ final class OutboundRequestRegistry {
             } else {
                 activeRequests.remove(key, this);
                 if (inference) {
-                    connection.requestEnded(key.webSocket, key.requestId, NodeRequestOutcome.FAILED, false);
+                    connection.requestEnded(key.webSocket, key.requestId, call, NodeRequestOutcome.FAILED, false);
                 }
             }
         }
@@ -282,7 +282,7 @@ final class OutboundRequestRegistry {
         void finish(NodeEnvelope<?> finalMessage) {
             activeRequests.remove(key, this);
             if (inference) {
-                connection.sendFinal(key.webSocket, finalMessage);
+                connection.sendFinal(key.webSocket, call, finalMessage);
             } else {
                 connection.sendIfSameConnection(key.webSocket, finalMessage);
             }

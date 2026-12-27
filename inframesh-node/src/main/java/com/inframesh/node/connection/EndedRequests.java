@@ -50,6 +50,10 @@ final class EndedRequests {
         requestIds.forEach(entries::remove);
     }
 
+    synchronized boolean contains(String requestId) {
+        return entries.containsKey(requestId);
+    }
+
     /** The ends to report on {@code current}: those of every earlier connection, oldest first. They stay until acknowledged. */
     synchronized List<Ended> toReport(WebSocket current, long nowNanos) {
         entries.values().removeIf(entry -> nowNanos - entry.atNanos > RETENTION_NANOS);

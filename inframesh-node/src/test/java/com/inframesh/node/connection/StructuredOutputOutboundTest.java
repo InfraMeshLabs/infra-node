@@ -71,7 +71,7 @@ class StructuredOutputOutboundTest {
         server = new FakeConsoleServer();
         worker("STRUCTURED_OUTPUT_JSON_OBJECT").run(context -> {
             assertThat(context).hasNotFailed();
-            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[\"STRUCTURED_OUTPUT_JSON_OBJECT\"]");
+            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[\"STRUCTURED_OUTPUT_JSON_OBJECT\",\"OUTBOUND_WORKER_REQUEST_STATUS\"]");
 
             server.sendTextFrame(frame(NodeMessageType.REQUEST, "plain", null));
             assertThat(awaitFrame("\"requestId\":\"plain\"")).contains("\"type\":\"RESPONSE\"");
@@ -97,7 +97,7 @@ class StructuredOutputOutboundTest {
     void withoutCapabilitiesNothingIsReportedAndEveryFormatIsRefused() throws Exception {
         server = new FakeConsoleServer();
         worker().run(context -> {
-            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[]");
+            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[\"OUTBOUND_WORKER_REQUEST_STATUS\"]");
 
             server.sendTextFrame(frame(NodeMessageType.REQUEST, "object", ResponseFormat.jsonObject()));
             assertThat(awaitFrame("\"requestId\":\"object\"")).contains("\"code\":\"UNSUPPORTED_RESPONSE_FORMAT\"");

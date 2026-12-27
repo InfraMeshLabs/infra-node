@@ -102,7 +102,7 @@ final class OutboundStreamRegistry<Q, T> {
         }
         activeRequestCounter.increment();
         if (inference) {
-            connection.requestStarted();
+            connection.requestStarted(requestId, stream.call);
         }
 
         executor.execute(() -> stream.run(request));
@@ -240,7 +240,7 @@ final class OutboundStreamRegistry<Q, T> {
                     activeRequestCounter.decrement(); // counted until its work has ended
                 }
                 if (inference) {
-                    connection.requestEnded(webSocket, requestId, outcome, cancelled);
+                    connection.requestEnded(webSocket, requestId, call, outcome, cancelled);
                 }
             });
         }

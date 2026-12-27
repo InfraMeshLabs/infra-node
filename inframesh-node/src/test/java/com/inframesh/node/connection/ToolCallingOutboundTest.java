@@ -76,7 +76,7 @@ class ToolCallingOutboundTest {
     void undeclaredWorkerReportsRevisionAndRefusesEveryToolUse() throws Exception {
         server = new FakeConsoleServer();
         worker(null).run(context -> {
-            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[]").contains("\"capabilityRevision\":2");
+            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[\"OUTBOUND_WORKER_REQUEST_STATUS\"]").contains("\"capabilityRevision\":2");
 
             send(NodeMessageType.REQUEST, "plain", List.of(), null, null);
             assertThat(awaitFrame("\"requestId\":\"plain\"")).contains("\"type\":\"RESPONSE\"");
@@ -97,7 +97,7 @@ class ToolCallingOutboundTest {
     void declaredToolCallingIsServedAndForcedChoicesNeedTheirCapability() throws Exception {
         server = new FakeConsoleServer();
         worker("TOOL_CALLING,TOOL_CHOICE_REQUIRED").run(context -> {
-            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[\"TOOL_CALLING\",\"TOOL_CHOICE_REQUIRED\"]")
+            assertThat(awaitFrame("\"type\":\"HEALTH\"")).contains("\"capabilities\":[\"TOOL_CALLING\",\"TOOL_CHOICE_REQUIRED\",\"OUTBOUND_WORKER_REQUEST_STATUS\"]")
                     .contains("\"capabilityRevision\":2");
 
             send(NodeMessageType.REQUEST, "auto", TOOLS, ToolChoice.AUTO, null);

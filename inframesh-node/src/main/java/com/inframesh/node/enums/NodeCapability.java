@@ -115,7 +115,15 @@ public enum NodeCapability {
      * Console sends the call headers only to a Worker reporting it. Not used over OUTBOUND, and means nothing on a Router (a routing
      * decision holds no capacity).
      */
-    DIRECT_WORKER_CALL_STATUS;
+    DIRECT_WORKER_CALL_STATUS,
+
+    /**
+     * OUTBOUND Worker (since {@code 0.1.15}): the node answers {@link NodeMessageType#REQUEST_STATUS}, so that Console keeps the capacity slot of
+     * a request whose client is gone for as long as the work its handler described with {@link com.inframesh.node.worker.WorkerCalls} is
+     * confirmed to run. Not to be declared: the SDK adds it to the health of an OUTBOUND connection that serves Worker inference. It means
+     * nothing over DIRECT (that has {@link #DIRECT_WORKER_CALL_STATUS}) or on a Router.
+     */
+    OUTBOUND_WORKER_REQUEST_STATUS;
 
     /**
      * Reads reported capability names: unknown names (from a newer node) and nulls are dropped, never an error,

@@ -55,5 +55,13 @@ public enum NodeMessageType {
      */
     REQUEST_ENDED,
     /** Console → node (since 0.1.15). Console is done with reported ends; payload {@code NodeRequestsEndedAck}. */
-    REQUEST_ENDED_ACK
+    REQUEST_ENDED_ACK,
+
+    /**
+     * Console → node (since 0.1.15). Do these Worker requests still run? No {@code requestId}, payload {@code NodeRequestStatusQuery}. Sent only
+     * to a node that reported {@link NodeCapability#OUTBOUND_WORKER_REQUEST_STATUS}.
+     */
+    REQUEST_STATUS,
+    /** Node → Console (since 0.1.15). The answer to {@link #REQUEST_STATUS}; payload {@code NodeRequestStatusReport}. */
+    REQUEST_STATUS_REPORT
 }

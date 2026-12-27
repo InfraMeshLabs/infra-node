@@ -4,13 +4,19 @@ import com.inframesh.node.dto.NodeHealthResponse;
 import com.inframesh.node.dto.connection.NodeEnvelope;
 import com.inframesh.node.dto.connection.NodeError;
 import com.inframesh.node.dto.connection.NodeHeartbeat;
+import com.inframesh.node.dto.connection.NodeRequestStatusQuery;
+import com.inframesh.node.dto.connection.NodeRequestStatusReport;
+import com.inframesh.node.dto.connection.NodeRequestStatusReport.RequestStatus;
 import com.inframesh.node.dto.connection.NodeRequestsEnded;
 import com.inframesh.node.dto.connection.NodeRequestsEndedAck;
+import com.inframesh.node.dto.worker.DirectCallStatusResponse.Status;
 import com.inframesh.node.dto.worker.WorkerRequest;
+import com.inframesh.node.enums.NodeCapability;
 import com.inframesh.node.enums.NodeConnectionState;
 import com.inframesh.node.enums.NodeMessageType;
 import com.inframesh.node.enums.NodeRequestOutcome;
 import com.inframesh.node.monitor.ActiveRequestCounter;
+import com.inframesh.node.worker.TrackedCall;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
@@ -29,7 +35,10 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -45,6 +54,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * WebSocket-based {@link OutboundNodeConnection} maintaining a persistent
@@ -126,8 +136,9 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     private final OutboundRequestRegistry requests;
     // Ended inference requests Console may not know about - reported after a reconnect.
     private final EndedRequests endedRequests = new EndedRequests();
-    // Inference requests taken whose end has not gone through requestEnded() yet.
-    private final AtomicInteger unended = new AtomicInteger();
+    // Inference requests taken whose end has not gone through requestEnded() yet, of every connection: a cancelled one, or one of a lost
+    // connection, stays until its work is really over. This is what REQUEST_STATUS is answered from.
+    private final Map<String, TrackedCall> unended = new ConcurrentHashMap<>();
     private static final long SHUTDOWN_WAIT_NANOS = TimeUnit.SECONDS.toNanos(1);
 
     private final AtomicReference<NodeConnectionState> state =
@@ -255,7 +266,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     // the shutdown.
     private void awaitEnds() {
         long started = System.nanoTime();
-        while (isConnected() && unended.get() > 0 && System.nanoTime() - started < SHUTDOWN_WAIT_NANOS) {
+        while (isConnected() && !unended.isEmpty() && System.nanoTime() - started < SHUTDOWN_WAIT_NANOS) {
             try {
                 Thread.sleep(5);
             } catch (InterruptedException e) {
@@ -669,7 +680,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
 
         NodeHealthResponse health;
         try {
-            health = healthSource.get();
+            health = withRequestStatus(healthSource.get());
         } catch (RuntimeException e) {
             // A failing collector must not cancel the periodic task (an exception escaping
             // scheduleAtFixedRate would) - skip this report and try again next interval.
@@ -840,6 +851,9 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
             if (envelope.type() == NodeMessageType.REQUEST_ENDED_ACK) {
                 handleEndsAcknowledged(envelope.payload());
             }
+            if (envelope.type() == NodeMessageType.REQUEST_STATUS) {
+                handleStatusQuery(webSocket, envelope);
+            }
             if (envelope.type() == NodeMessageType.ERROR && envelope.requestId() == null) {
                 // An ERROR not tied to a request: the Console rejected something this node sent on its own - today a HEALTH
                 // (wire-protocol.md §4.9). Logged for the operator, once per rejected message (HEALTH repeats every health-interval).
@@ -899,7 +913,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
     }
 
     /** Sends an inference request's final message, if its connection is still the current one, and records its end. */
-    void sendFinal(WebSocket originatingWebSocket, NodeEnvelope<?> finalMessage) {
+    void sendFinal(WebSocket originatingWebSocket, TrackedCall call, NodeEnvelope<?> finalMessage) {
         NodeRequestOutcome outcome = finalMessage.type() == NodeMessageType.RESPONSE ? NodeRequestOutcome.COMPLETED
                 : finalMessage.payload() instanceof NodeError error && NodeError.CANCELLED.equals(error.code()) ? NodeRequestOutcome.CANCELLED
                 : NodeRequestOutcome.FAILED;
@@ -907,7 +921,7 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
         if (outcome != NodeRequestOutcome.CANCELLED || !shuttingDown.get()) {
             sendIfSameConnection(originatingWebSocket, finalMessage);
         }
-        requestEnded(originatingWebSocket, finalMessage.requestId(), outcome, false);
+        requestEnded(originatingWebSocket, finalMessage.requestId(), call, outcome, false);
     }
 
     /** Tells Console that the end of this stream comes later than its cancel: before declared work starts, or if a cancel finds the handler call running. */
@@ -924,17 +938,64 @@ public class WebSocketOutboundNodeConnection implements OutboundNodeConnection, 
      *
      * @param awaited a cancelled stream: Console waits to be told, even on the same connection
      */
-    void requestEnded(WebSocket originatingWebSocket, String requestId, NodeRequestOutcome outcome, boolean awaited) {
+    void requestEnded(WebSocket originatingWebSocket, String requestId, TrackedCall call, NodeRequestOutcome outcome, boolean awaited) {
         try {
             recordEnd(originatingWebSocket, requestId, outcome, awaited);
         } finally {
-            unended.decrementAndGet();
+            unended.remove(String.valueOf(requestId), call);     // after recordEnd: a status asked in between is never UNKNOWN
         }
     }
 
     /** An inference request was taken; {@link #requestEnded} is called for it exactly once. */
-    void requestStarted() {
-        unended.incrementAndGet();
+    void requestStarted(String requestId, TrackedCall call) {
+        unended.put(String.valueOf(requestId), call);
+    }
+
+    // Off the listener thread like every other send. Console asks only while it holds slots of requests whose client is gone, one message at a time.
+    private void handleStatusQuery(WebSocket webSocket, NodeEnvelope<JsonNode> envelope) {
+        NodeRequestStatusQuery query;
+        try {
+            query = jsonMapper.treeToValue(envelope.payload(), NodeRequestStatusQuery.class);
+        } catch (RuntimeException e) {
+            log.debug("Ignoring an unreadable REQUEST_STATUS", e);
+            return;
+        }
+        if (query == null || query.requestIds() == null) {
+            return;
+        }
+        try {
+            messageExecutor.execute(() -> sendIfSameConnection(webSocket, newEnvelope(NodeMessageType.REQUEST_STATUS_REPORT, null,
+                    new NodeRequestStatusReport(envelope.messageId(), query.requestIds().stream().filter(Objects::nonNull)
+                            .limit(NodeRequestStatusQuery.MAX_REQUESTS).map(this::statusOf).toList()))));
+        } catch (RejectedExecutionException e) {
+            log.debug("Not answering REQUEST_STATUS, shutting down");
+        }
+    }
+
+    private RequestStatus statusOf(String requestId) {
+        TrackedCall call = unended.get(requestId);
+        if (call != null) {
+            return new RequestStatus(requestId, Status.RUNNING, call.declared() ? true : null);
+        }
+        return new RequestStatus(requestId, endedRequests.contains(requestId) ? Status.FINISHED : Status.UNKNOWN, null);
+    }
+
+    private boolean servesInference() {
+        return requestHandler != null && WorkerRequest.class.isAssignableFrom(requestHandler.requestType()) || streams != null && streams.answersCancels();
+    }
+
+    // This connection answers REQUEST_STATUS - said here and not by configuration, so that a node never promises it for DIRECT or as a Router.
+    private NodeHealthResponse withRequestStatus(NodeHealthResponse health) {
+        if (health == null || !servesInference()) {
+            return health;
+        }
+        String capability = NodeCapability.OUTBOUND_WORKER_REQUEST_STATUS.name();
+        List<String> reported = health.capabilities() == null ? List.of() : health.capabilities();
+        if (reported.contains(capability)) {
+            return health;
+        }
+        return new NodeHealthResponse(health.status(), health.system(), health.runtime(),
+                Stream.concat(reported.stream(), Stream.of(capability)).toList(), health.capabilityRevision());
     }
 
     private void recordEnd(WebSocket originatingWebSocket, String requestId, NodeRequestOutcome outcome, boolean awaited) {

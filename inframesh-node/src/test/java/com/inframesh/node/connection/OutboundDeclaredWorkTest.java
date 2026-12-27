@@ -338,7 +338,71 @@ class OutboundDeclaredWorkTest {
         awaitTrue(() -> active.get() == 0);
     }
 
+    /** REQUEST_STATUS (wire-protocol.md §4.5.3): running is said only while the handler or its declared work really runs - a cancel changes nothing. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void status_followsTheDeclaredWork_throughCancelAndReconnect(boolean stream) throws Exception {
+        connect(request -> WorkerCalls.blocking(this::ignoresTheCancel).block(), request -> WorkerCalls.blocking(this::ignoresTheCancel).flux());
+        send(stream ? NodeMessageType.STREAM_REQUEST : NodeMessageType.REQUEST, "r1");
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        if (stream) {
+            assertThat(next()).isEqualTo("HEARTBEAT r1");
+        }
+        assertThat(status("r1", "never seen")).containsExactly("r1 RUNNING true", "never seen UNKNOWN null");
+
+        send(NodeMessageType.CANCEL, "r1");
+        assertThat(status("r1")).as("cancelled, still running").containsExactly("r1 RUNNING true");
+        server.dropCurrentConnection();
+        assertThat(server.awaitHandshakeHeaders(5)).isNotNull();
+        awaitTrue(connection::isConnected);
+        assertThat(status("r1")).as("asked by the next Console").containsExactly("r1 RUNNING true");
+
+        release.countDown();
+        assertThat(next()).isEqualTo("REQUEST_ENDED r1 CANCELLED");
+        assertThat(status("r1")).containsExactly("r1 FINISHED null");
+        server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(NodeMessageType.REQUEST_ENDED_ACK, nodeId, null,
+                new com.inframesh.node.dto.connection.NodeRequestsEndedAck(List.of("r1")))));
+        awaitTrue(() -> connection.endedRequestEntries() == 0);
+        assertThat(status("r1")).as("forgotten once acknowledged").containsExactly("r1 UNKNOWN null");
+    }
+
+    /** The handler runs, but nothing says that its end will be known - Console must not read this as a declared run. */
+    @Test
+    void status_ofAnUndeclaredHandler_isNotDeclared() throws Exception {
+        connect(request -> ignoresTheCancel(), null);
+        send(NodeMessageType.REQUEST, "r1");
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(status("r1")).containsExactly("r1 RUNNING null");
+        release.countDown();
+        assertThat(next()).startsWith("RESPONSE r1");
+        awaitTrue(() -> connection.endedRequestEntries() == 1);
+        assertThat(status("r1")).containsExactly("r1 FINISHED null");
+    }
+
+    @Test
+    void unreadableStatusQuery_isIgnored() throws Exception {
+        connect(request -> "ok", null);
+        server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(NodeMessageType.REQUEST_STATUS, nodeId, null, "text")));
+        server.sendTextFrame(JSON.writeValueAsString(NodeEnvelope.create(NodeMessageType.REQUEST_STATUS, nodeId, null, null)));
+        assertNothingFor(200);
+        List<String> many = java.util.stream.IntStream.range(0, 1_000).mapToObj(i -> "id" + i).toList();
+        assertThat(status(many.toArray(String[]::new))).hasSize(com.inframesh.node.dto.connection.NodeRequestStatusQuery.MAX_REQUESTS);
+    }
+
     // ------------------------------------------------------------------ helpers
+
+    /** Asks, and returns "requestId status declared" of each answer. */
+    private List<String> status(String... requestIds) throws Exception {
+        NodeEnvelope<?> query = NodeEnvelope.create(NodeMessageType.REQUEST_STATUS, nodeId, null,
+                new com.inframesh.node.dto.connection.NodeRequestStatusQuery(List.of(requestIds)));
+        server.sendTextFrame(JSON.writeValueAsString(query));
+        JsonNode frame = JSON.readTree(server.awaitTextFrame(5));
+        assertThat(frame.get("type").asString()).isEqualTo("REQUEST_STATUS_REPORT");
+        assertThat(frame.at("/payload/queryId").asString()).isEqualTo(query.messageId());
+        return frame.at("/payload/requests").valueStream()
+                .map(answer -> answer.get("requestId").asString() + " " + answer.get("status").asString() + " " + (answer.has("declared") ? answer.get("declared").asString() : null))
+                .toList();
+    }
 
     private Duration responseTimeout;
 
