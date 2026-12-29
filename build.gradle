@@ -49,8 +49,22 @@ subprojects {
             }
         }
 
+        // Tests run on the newest patch of the same line (security fixes in what only tests use, such as Tomcat).
+        // springBootVersion stays: it decides the versions written into the published POM, and raising those raises
+        // them for a Gradle consumer that imports an older Boot BOM as a platform (the higher version wins).
+        configurations {
+            testPlatform {
+                canBeConsumed = false
+                canBeResolved = false
+            }
+            [testCompileClasspath, testRuntimeClasspath].each {
+                it.extendsFrom(testPlatform)
+            }
+        }
+
         dependencies {
             internalPlatform platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
+            testPlatform platform("org.springframework.boot:spring-boot-dependencies:${testSpringBootVersion}")
         }
     }
 }
