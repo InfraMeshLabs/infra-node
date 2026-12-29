@@ -44,6 +44,13 @@ tasks.named('compileJava') {
     inputs.files(tasks.named('processResources'))
 }
 
+// The binary and the sources JAR carry the license they are under.
+tasks.withType(Jar).configureEach {
+    from(rootProject.file('LICENSE')) {
+        into 'META-INF'
+    }
+}
+
 // The BOM itself is not published; instead the versions it resolved to are written into
 // the POM and Gradle Module Metadata as ordinary (overridable) dependency versions.
 publishing {

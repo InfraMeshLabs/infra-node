@@ -1172,9 +1172,12 @@ without changing the project:
   (WebFlux) applications
 - Spring Boot 3.x is not supported (Spring Framework 6 / Jackson 2)
 
-Verified at runtime with Spring Boot 4.0.0 and 4.2.0 (Servlet and Reactive, DIRECT and OUTBOUND auto-configuration).
-Other 4.x versions are expected to work but were not each tested; compatibility with a future Spring Boot 5.x is not
-guaranteed. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
+Verified at runtime with Spring Boot 4.0.0, 4.0.11, 4.1.4 and 4.2.1 (Servlet and Reactive, DIRECT and OUTBOUND
+auto-configuration). Other 4.x versions are expected to work but were not each tested; compatibility with a future Spring
+Boot 5.x is not guaranteed. One combination does not work: a WebFlux application on Spring Boot **4.0.0** whose Gradle build
+imports the BOM with `platform(...)`. The SDK then raises only some Spring Boot modules to 4.0.10 and the application starts
+without a web server. Use 4.0.1 or later, `enforcedPlatform(...)` or the `io.spring.dependency-management` plugin; Maven is
+not affected. `0.1.14` behaves the same. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
 [Dependency versions and Jackson security](#dependency-versions-and-jackson-security).
 
 ## Versioning
@@ -1240,6 +1243,7 @@ ships as `0.1.15`. Changes:
   ([TLS](#tls-for-the-outbound-connection-since-0115)).
 - A plaintext `console-url` to a non-loopback host logs one WARN at start ([TLS](#tls-for-the-outbound-connection-since-0115)) -
   behavior and settings are unchanged.
+- The binary and the sources JAR contain the license (`META-INF/LICENSE`).
 - **SDK version in the handshake** - optional diagnostic header `X-Infra-Node-Sdk-Version`; Console only logs it.
 - The wire protocol version (v1), the existing messages, error codes and `capabilityRevision` (2) are unchanged; the new message types and
   capability names above are optional and used only when both sides know them (`timeoutMillis` is an
