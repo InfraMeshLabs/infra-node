@@ -148,7 +148,7 @@ Limits: 8,192 running calls (beyond that a call is served untracked), 1,024 ende
 
 ### 4.1 Registration (once)
 
-`POST {console}/api/v1/nodes/register` with `NodeRegistrationRequest` (§5.10) → `200` `NodeRegistrationResponse` (`Cache-Control: no-store`). Errors: `400` (missing / too long `name`, missing `nodeType`, `REGISTRATION_NODE_TYPE_MISMATCH`), `401 REGISTRATION_TOKEN_INVALID`, `429` (rate limited). The registration token is single-purpose and issued by an operator in the Console. Store `nodeId` and `credential`; reconnecting never registers again. The Java SDK does not call this endpoint - an operator or the Node's own tooling does.
+`POST {console}/api/v1/nodes/register` with `NodeRegistrationRequest` (§5.10) → `200` `NodeRegistrationResponse` (`Cache-Control: no-store`). Errors: `400` (missing / too long `name`, missing `nodeType`, `REGISTRATION_NODE_TYPE_MISMATCH`), `401 REGISTRATION_TOKEN_INVALID`, `429` (rate limited), `503` (Console 0.4.0: `CONSOLE_DATABASE_UNAVAILABLE`, its database cannot be reached; earlier `500`. After a `500`, or when no answer arrives, the Node may have been registered - look in the Console before you register again). The registration token is single-purpose and issued by an operator in the Console. Store `nodeId` and `credential`; reconnecting never registers again. The Java SDK does not call this endpoint - an operator or the Node's own tooling does.
 
 ### 4.2 Connection
 
@@ -163,7 +163,7 @@ X-Infra-Node-Credential: example-credential-not-real
 
 **[0.1.15 - unpublished]** A Worker or Router built on the Java SDK also offers `Sec-WebSocket-Protocol: inframesh.request-ended.v2, inframesh.request-ended.v1` (optional, §4.5.1, §4.5.2), and gives up a handshake that gets no answer within `response-timeout` (default 30 s, then the normal backoff); up to `0.1.14` such a handshake waited forever and the Node never came back until it was restarted.
 
-The credential is never sent in a query parameter or inside messages. Handshake results: `101` connected; `401` unknown node, wrong / revoked / expired credential, or the Node is not registered as OUTBOUND; `429` + `Retry-After` (rate limited); `503` (this Console is not the active instance, or its rate-limit store is unavailable).
+The credential is never sent in a query parameter or inside messages. Handshake results: `101` connected; `401` unknown node, wrong / revoked / expired credential, or the Node is not registered as OUTBOUND; `429` + `Retry-After` (rate limited); `503` (this Console is not the active instance, or its rate-limit store or database is unavailable).
 
 One connection per Node: a new connection for the same Node **replaces** the previous one (the Console closes the old one with `4000`, and requests still waiting on the old connection fail).
 
