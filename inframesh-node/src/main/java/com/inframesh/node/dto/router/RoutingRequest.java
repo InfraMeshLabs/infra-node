@@ -97,4 +97,10 @@ public record RoutingRequest(
     public RoutingRequest(List<ChatMessage> messages, ChatOptions options, RoutingHints routing, List<WorkerCandidate> workers) {
         this(null, messages, options, routing, List.of(), null, workers);
     }
+
+    /** @deprecated kept for code written against 0.1.14 - use the constructor that also takes the session id and the workers. */
+    @Deprecated(since = "0.1.15", forRemoval = true)
+    public RoutingRequest(List<ChatMessage> messages, ChatOptions options, RoutingHints routing, List<ToolDefinition> tools, ToolChoice toolChoice) {
+        this(null, messages, options, routing, tools, toolChoice, List.of());
+    }
 }

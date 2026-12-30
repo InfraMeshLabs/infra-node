@@ -67,8 +67,19 @@ class SessionIdProtocolTest {
                 new ChatOptions(0.5, 100, 1.0)
         );
 
-        // The 5-argument (messages, options, tools, toolChoice, privateData) constructor was removed in 0.1.15.
         assertThat(twoArg.sessionId()).isNull();
+    }
+
+    /** Code compiled against 0.1.14 still links and means the same. */
+    @Test
+    @SuppressWarnings("removal")
+    void deprecatedFiveArgumentConstructors_equalTheCanonicalOnes() {
+        List<ChatMessage> messages = List.of(ChatMessage.user("hi"));
+
+        assertThat(new WorkerRequest(messages, null, null, null, true))
+                .isEqualTo(new WorkerRequest(null, messages, null, List.of(), null, true, null, null, null, null));
+        assertThat(new RoutingRequest(messages, null, null, null, null))
+                .isEqualTo(new RoutingRequest(null, messages, null, null, List.of(), null, List.of(), null, null, null, null, null));
     }
 
     @Test

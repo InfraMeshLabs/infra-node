@@ -79,6 +79,12 @@ public record WorkerRequest(
         this(null, messages, options, List.of(), null, null);
     }
 
+    /** @deprecated kept for code written against 0.1.14 - use the constructor that also takes the session id. */
+    @Deprecated(since = "0.1.15", forRemoval = true)
+    public WorkerRequest(List<ChatMessage> messages, ChatOptions options, List<ToolDefinition> tools, ToolChoice toolChoice, Boolean privateData) {
+        this(null, messages, options, tools, toolChoice, privateData);
+    }
+
     public boolean isPrivateData() {
         return Boolean.TRUE.equals(privateData);
     }
