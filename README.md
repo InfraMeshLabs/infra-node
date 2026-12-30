@@ -1102,8 +1102,8 @@ Which Jackson your application actually runs depends on how your build manages v
   BOM import): Jackson and Spring come from **your** Spring Boot version. Spring Boot 4.2.0 picks Jackson
   3.1.8; Spring Boot 4.0.0 - 4.0.8 pick a Jackson 3 below 3.1.7 (4.0.0 picks 3.0.2), which these advisories
   affect.
-- A Gradle `platform(...)` import of the Spring Boot BOM: the higher version wins, so the version the SDK
-  publishes is kept.
+- A Gradle `platform(...)` import of the Spring Boot BOM: the higher version wins, so the Jackson and Spring Framework versions
+  the SDK publishes are kept. The Spring Boot modules themselves follow your BOM (since `0.1.15`).
 
 This is a security recommendation, not a runtime requirement - the SDK still runs on Spring Boot 4.0.0 (see
 [Requirements](#requirements)). On Spring Boot 4.0.0 - 4.0.8 with dependency management, either upgrade to a
@@ -1172,12 +1172,12 @@ without changing the project:
   (WebFlux) applications
 - Spring Boot 3.x is not supported (Spring Framework 6 / Jackson 2)
 
-Verified at runtime with Spring Boot 4.0.0, 4.0.11, 4.1.4 and 4.2.1 (Servlet and Reactive, DIRECT and OUTBOUND
+Verified at runtime with Spring Boot 4.0.0, 4.0.1, 4.0.8, 4.0.11, 4.1.4 and 4.2.1 (Servlet and Reactive, DIRECT and OUTBOUND
 auto-configuration). Other 4.x versions are expected to work but were not each tested; compatibility with a future Spring
-Boot 5.x is not guaranteed. One combination does not work: a WebFlux application on Spring Boot **4.0.0** whose Gradle build
-imports the BOM with `platform(...)`. The SDK then raises only some Spring Boot modules to 4.0.10 and the application starts
-without a web server. Use 4.0.1 or later, `enforcedPlatform(...)` or the `io.spring.dependency-management` plugin; Maven is
-not affected. `0.1.14` behaves the same. Running on Spring Boot 4.0.0 - 4.0.8 is supported, but see
+Boot 5.x is not guaranteed. With `0.1.14` one combination does not work: a WebFlux application on Spring Boot **4.0.0** whose
+Gradle build imports the BOM with `platform(...)` starts without a web server, because that SDK raises only some Spring Boot
+modules to 4.0.10. Since `0.1.15` your BOM decides the version of the Spring Boot modules. Running on Spring Boot 4.0.0 - 4.0.8 is
+supported, but see
 [Dependency versions and Jackson security](#dependency-versions-and-jackson-security).
 
 ## Versioning
@@ -1191,11 +1191,10 @@ published version is `0.1.14`. The existing `v0.1.15` Git tag points to an earli
 was never published) and is planned to be replaced at release time. A separate `0.1.16` is not planned: everything below
 ships as `0.1.15`. Changes:
 
-- **Breaking (source and binary): two convenience constructors removed** - `RoutingRequest(List<ChatMessage>, ChatOptions,
-  RoutingHints, List<ToolDefinition>, ToolChoice)` and `WorkerRequest(List<ChatMessage>, ChatOptions, List<ToolDefinition>,
-  ToolChoice, Boolean)`. Code using them must switch to another constructor (for example the canonical one) and be recompiled;
-  an application compiled against `0.1.14` that calls them fails at runtime with `NoSuchMethodError`. Every other constructor,
-  every record component and the JSON on the wire are unchanged.
+- **Deprecated: two convenience constructors** - `RoutingRequest(List<ChatMessage>, ChatOptions, RoutingHints,
+  List<ToolDefinition>, ToolChoice)` and `WorkerRequest(List<ChatMessage>, ChatOptions, List<ToolDefinition>, ToolChoice,
+  Boolean)`. They still work, so code written or compiled against `0.1.14` keeps working; they are planned to be removed before
+  `1.0.0`. Use the constructor that starts with the session id (`null` for none).
 - The bean method `OutboundNodeConnectionAutoConfiguration.outboundNodeConnection(...)` takes more arguments than in `0.1.14`. It is
   called by Spring, not an API: an application that uses the starter, sets properties or defines its own `OutboundNodeConnection` bean
   needs no change. Only code that calls or overrides this method itself has to define its own bean instead.
@@ -1312,7 +1311,7 @@ of `1.x`; it is removed no earlier than `2.0`. Settings aliases (`infra.node.*`)
 a change is listed in the release notes with the affected versions and the reason, and announced in a security advisory (as
 for the fail-closed API key check in `0.1.11`).
 
-Changes before `1.0.0` are not bound by this policy - for example the two constructors removed in `0.1.15` above. No support
+Changes before `1.0.0` are not bound by this policy - for example the two constructors deprecated in `0.1.15` above. No support
 period or end-of-life date has been set for `1.x`; see [SECURITY.md](SECURITY.md) for which versions receive security fixes.
 
 The `0.x` release line represents the active development phase of the SDK. Public APIs and protocol contracts may change before `1.0.0`.
