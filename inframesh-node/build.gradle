@@ -63,6 +63,21 @@ publishing {
     }
 }
 
+// Spring Boot's modules belong together. With a required version, a Gradle consumer that imports an older Boot BOM as a platform gets this
+// one module (and spring-boot) raised and the rest not - on Boot 4.0.0 a WebFlux application then starts without a web server. "prefers" lets
+// the consumer's BOM decide and still names a version for a build without one. versionMapping only writes "requires", and the POM has no such
+// notion: Maven already takes the consumer's BOM. Jackson and Spring Framework stay required (their versions here are security floors).
+tasks.withType(GenerateModuleMetadata).configureEach {
+    doLast {
+        def file = outputFile.get().asFile
+        def metadata = new groovy.json.JsonSlurper().parse(file)
+        metadata.variants*.dependencies.flatten().findAll { it?.group == 'org.springframework.boot' }.each {
+            it.version = [prefers: it.version.requires]
+        }
+        file.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(metadata))
+    }
+}
+
 mavenPublishing {
     publishToMavenCentral()
     signAllPublications()
